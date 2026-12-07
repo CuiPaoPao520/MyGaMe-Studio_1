@@ -1,0 +1,9 @@
+name: runner探针
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: hello
+        run: echo "RUNNER_OK $(date -u)"
