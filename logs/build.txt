@@ -1,1 +1,169 @@
-(no build.log)
+工程目录: /home/runner/work/MyGaMe-Studio_1/MyGaMe-Studio_1/src/yunvalley_monsoon_farm
+::group::定位 JDK
+JAVA_HOME=/usr/lib/jvm/temurin-17-jdk-amd64
+openjdk version "17.0.21.1" 2026-11-17
+OpenJDK Runtime Environment Temurin-17.0.21.1+2 (build 17.0.21.1+2)
+::endgroup::
+::group::定位 Android SDK
+ANDROID_HOME=/usr/local/lib/android/sdk
+::endgroup::
+::group::准备 Android SDK 组件
+sdkmanager=/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager
+yes: standard output: Broken pipe
+Loading package information...                                                  Loading local repository...                                                     [                                       ] 3% Loading local repository...        [                                       ] 3% Fetch remote repository...         [=                                      ] 3% Fetch remote repository...         [=                                      ] 4% Fetch remote repository...         [=                                      ] 5% Fetch remote repository...         [==                                     ] 5% Fetch remote repository...         [==                                     ] 6% Fetch remote repository...         [==                                     ] 7% Fetch remote repository...         [==                                     ] 7% Computing updates...               [===                                    ] 8% Computing updates...               [===                                    ] 10% Computing updates...              [=======================================] 100% Computing updates...             
+
+::endgroup::
+::group::下载 Godot 4.3 编辑器
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+  9 47.9M    9 4556k    0     0  6688k      0  0:00:07 --:--:--  0:00:07 6688k100 47.9M  100 47.9M    0     0  34.7M      0  0:00:01  0:00:01 --:--:-- 62.4M
+4.3.stable.official.77dcf97d8
+::endgroup::
+::group::下载 Android 导出模板
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+  0 1023M    0  463k    0     0  1114k      0  0:15:40 --:--:--  0:15:40 1114k  7 1023M    7 78.5M    0     0  55.4M      0  0:00:18  0:00:01  0:00:17 78.1M 37 1023M   37  383M    0     0   158M      0  0:00:06  0:00:02  0:00:04  191M 67 1023M   67  685M    0     0   200M      0  0:00:05  0:00:03  0:00:02  228M 96 1023M   96  990M    0     0   224M      0  0:00:04  0:00:04 --:--:--  247M100 1023M  100 1023M    0     0   226M      0  0:00:04  0:00:04 --:--:--  249M
+模板文件数: 34
+::endgroup::
+::group::生成调试签名
+Generating 2,048 bit RSA key pair and self-signed certificate (SHA256withRSA) with a validity of 10,000 days
+	for: CN=Android Debug, O=Android, C=US
+[Storing /home/runner/debug.keystore]
+keystore=/home/runner/debug.keystore
+::endgroup::
+::group::写入 Godot 导出配置
+EditorSettings: /home/runner/.config/godot/editor_settings-4.3.tres
+导出预设已写入 debug/release 签名路径
+project.godot 已启用 import_etc2_astc=true
+::endgroup::
+::group::导出配置自检
+EditorSettings 关键行:
+export/android/android_sdk_path = "/usr/local/lib/android/sdk"
+export/android/java_sdk_path = "/usr/lib/jvm/temurin-17-jdk-amd64"
+export/android/debug_keystore = "/home/runner/debug.keystore"
+export/android/debug_keystore_user = "androiddebugkey"
+export/android/debug_keystore_pass = "android"
+Android 模板文件:
+android_debug.apk
+android_release.apk
+android_source.zip
+SDK adb / apksigner:
+/usr/local/lib/android/sdk/platform-tools/adb
+/usr/local/lib/android/sdk/build-tools/36.0.0/apksigner
+/usr/local/lib/android/sdk/build-tools/35.0.1/apksigner
+/usr/local/lib/android/sdk/build-tools/37.0.0/apksigner
+project.godot 渲染设置:
+46:textures/vram_compression/import_etc2_astc=true
+48:renderer/rendering_method="mobile"
+::endgroup::
+::group::导入 Godot 资源
+Godot Engine v4.3.stable.official.77dcf97d8 - https://godotengine.org
+
+::endgroup::
+::group::导出已签名 APK
+Godot Engine v4.3.stable.official.77dcf97d8 - https://godotengine.org
+
+export: begin: Exporting for Android steps: 105
+0 param: --xr_mode_regular
+1 param: --use_immersive
+	export: step 0: Creating APK...
+ADDING: assets/dexopt/baseline.prof
+ADDING: assets/dexopt/baseline.profm
+ADDING: classes.dex
+ADDING: lib/arm64-v8a/libc++_shared.so
+ADDING: lib/arm64-v8a/libgodot_android.so
+ADDING: DebugProbesKt.bin
+ADDING: kotlin-tooling-metadata.json
+ADDING: kotlin/annotation/annotation.kotlin_builtins
+ADDING: kotlin/collections/collections.kotlin_builtins
+ADDING: kotlin/coroutines/coroutines.kotlin_builtins
+ADDING: kotlin/internal/internal.kotlin_builtins
+ADDING: kotlin/kotlin.kotlin_builtins
+ADDING: kotlin/ranges/ranges.kotlin_builtins
+ADDING: kotlin/reflect/reflect.kotlin_builtins
+Adding feature android.hardware.vulkan.level
+Adding feature android.hardware.vulkan.version
+ADDING: AndroidManifest.xml
+ADDING: res/anim-v21/fragment_fast_out_extra_slow_in.xml
+ADDING: res/animator/fragment_close_enter.xml
+ADDING: res/animator/fragment_close_exit.xml
+ADDING: res/animator/fragment_fade_enter.xml
+ADDING: res/animator/fragment_fade_exit.xml
+ADDING: res/animator/fragment_open_enter.xml
+ADDING: res/animator/fragment_open_exit.xml
+ADDING: res/drawable-hdpi-v4/notification_bg_low_normal.9.png
+ADDING: res/drawable-hdpi-v4/notification_bg_low_pressed.9.png
+ADDING: res/drawable-hdpi-v4/notification_bg_normal.9.png
+ADDING: res/drawable-hdpi-v4/notification_bg_normal_pressed.9.png
+ADDING: res/drawable-hdpi-v4/notify_panel_notification_icon_bg.png
+ADDING: res/drawable-mdpi-v4/notification_bg_low_normal.9.png
+ADDING: res/drawable-mdpi-v4/notification_bg_low_pressed.9.png
+ADDING: res/drawable-mdpi-v4/notification_bg_normal.9.png
+ADDING: res/drawable-mdpi-v4/notification_bg_normal_pressed.9.png
+ADDING: res/drawable-mdpi-v4/notify_panel_notification_icon_bg.png
+ADDING: res/drawable-v21/notification_action_background.xml
+ADDING: res/drawable-v23/compat_splash_screen.xml
+ADDING: res/drawable-v23/compat_splash_screen_no_icon_background.xml
+ADDING: res/drawable-xhdpi-v4/notification_bg_low_normal.9.png
+ADDING: res/drawable-xhdpi-v4/notification_bg_low_pressed.9.png
+ADDING: res/drawable-xhdpi-v4/notification_bg_normal.9.png
+ADDING: res/drawable-xhdpi-v4/notification_bg_normal_pressed.9.png
+ADDING: res/drawable-xhdpi-v4/notify_panel_notification_icon_bg.png
+ADDING: res/drawable/compat_splash_screen.xml
+ADDING: res/drawable/compat_splash_screen_no_icon_background.xml
+ADDING: res/drawable/icon_background.xml
+ADDING: res/drawable/notification_bg.xml
+ADDING: res/drawable/notification_bg_low.xml
+ADDING: res/drawable/notification_icon_background.xml
+ADDING: res/drawable/notification_tile_bg.xml
+ADDING: res/layout-v21/notification_action.xml
+ADDING: res/layout-v21/notification_action_tombstone.xml
+ADDING: res/layout-v21/notification_template_custom_big.xml
+ADDING: res/layout-v21/notification_template_icon_group.xml
+ADDING: res/layout/custom_dialog.xml
+ADDING: res/layout/downloading_expansion.xml
+ADDING: res/layout/godot_app_layout.xml
+ADDING: res/layout/notification_template_part_chronometer.xml
+ADDING: res/layout/notification_template_part_time.xml
+ADDING: res/layout/splash_screen_view.xml
+ADDING: res/layout/status_bar_ongoing_event_progress_bar.xml
+ADDING: res/mipmap-anydpi-v26/icon.xml
+ADDING: res/mipmap-hdpi-v4/icon.png
+ADDING: res/mipmap-hdpi-v4/icon_background.png
+ADDING: res/mipmap-hdpi-v4/icon_foreground.png
+ADDING: res/mipmap-mdpi-v4/icon.png
+ADDING: res/mipmap-mdpi-v4/icon_background.png
+ADDING: res/mipmap-mdpi-v4/icon_foreground.png
+ADDING: res/mipmap-xhdpi-v4/icon.png
+ADDING: res/mipmap-xhdpi-v4/icon_background.png
+ADDING: res/mipmap-xhdpi-v4/icon_foreground.png
+ADDING: res/mipmap-xxhdpi-v4/icon.png
+ADDING: res/mipmap-xxhdpi-v4/icon_background.png
+ADDING: res/mipmap-xxhdpi-v4/icon_foreground.png
+ADDING: res/mipmap-xxxhdpi-v4/icon.png
+ADDING: res/mipmap-xxxhdpi-v4/icon_background.png
+ADDING: res/mipmap-xxxhdpi-v4/icon_foreground.png
+ADDING: res/mipmap/icon.png
+ADDING: res/mipmap/icon_background.png
+ADDING: res/mipmap/icon_foreground.png
+ADDING: res/xml/godot_provider_paths.xml
+ADDING: resources.arsc
+	export: step 1: Adding files...
+	export: step 103: Aligning APK...
+	export: step 104: Signing release APK...
+Signing binary using: 
+/usr/local/lib/android/sdk/build-tools/34.0.0/apksigner sign --verbose --ks <REDACTED> --ks-pass pass:<REDACTED> --ks-key-alias <REDACTED> /home/runner/work/MyGaMe-Studio_1/MyGaMe-Studio_1/src/yunvalley_monsoon_farm/build/yunvalley_stage1.apk
+Signed
+
+	export: step 105: Verifying APK...
+export: end
+-rw-r--r-- 1 runner runner 23M Dec  7 14:53 /home/runner/work/MyGaMe-Studio_1/MyGaMe-Studio_1/src/yunvalley_monsoon_farm/build/yunvalley_stage1.apk
+::endgroup::
+===== 构建完成 =====
+APK: /home/runner/work/MyGaMe-Studio_1/MyGaMe-Studio_1/src/yunvalley_monsoon_farm/build/yunvalley_stage1.apk
+::group::回传 APK 到仓库
+::warning::没有 .git，跳过回传
+::endgroup::
+===== 构建完成 =====
