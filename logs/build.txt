@@ -17,14 +17,14 @@ Loading package information...                                                  
   % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
                                  Dload  Upload   Total   Spent    Left  Speed
   0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
-  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100 47.9M  100 47.9M    0     0  53.7M      0 --:--:-- --:--:-- --:--:-- 67.5M
+100 47.9M  100 47.9M    0     0  82.3M      0 --:--:-- --:--:-- --:--:-- 82.3M
 4.3.stable.official.77dcf97d8
 ::endgroup::
 ::group::下载 Android 导出模板
   % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
                                  Dload  Upload   Total   Spent    Left  Speed
   0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
-  0 1023M    0 49125    0     0   133k      0  2:11:17 --:--:--  2:11:17  133k 10 1023M   10  106M    0     0  78.3M      0  0:00:13  0:00:01  0:00:12  106M 46 1023M   46  476M    0     0   201M      0  0:00:05  0:00:02  0:00:03  238M 82 1023M   82  846M    0     0   251M      0  0:00:04  0:00:03  0:00:01  282M100 1023M  100 1023M    0     0   266M      0  0:00:03  0:00:03 --:--:--  294M
+  4 1023M    4 50.0M    0     0   104M      0  0:00:09 --:--:--  0:00:09  104M 27 1023M   27  285M    0     0   193M      0  0:00:05  0:00:01  0:00:04  235M 51 1023M   51  531M    0     0   214M      0  0:00:04  0:00:02  0:00:02  240M 73 1023M   73  757M    0     0   217M      0  0:00:04  0:00:03  0:00:01  235M 94 1023M   94  968M    0     0   216M      0  0:00:04  0:00:04 --:--:--  229M100 1023M  100 1023M    0     0   218M      0  0:00:04  0:00:04 --:--:--  231M
 模板文件数: 34
 ::endgroup::
 ::group::生成调试签名
@@ -35,7 +35,28 @@ keystore=/home/runner/debug.keystore
 ::endgroup::
 ::group::写入 Godot 导出配置
 EditorSettings: /home/runner/.config/godot/editor_settings-4.3.tres
-导出预设已写入签名路径
+导出预设已写入 debug/release 签名路径
+project.godot 已启用 import_etc2_astc=true
+::endgroup::
+::group::导出配置自检
+EditorSettings 关键行:
+export/android/android_sdk_path = "/usr/local/lib/android/sdk"
+export/android/java_sdk_path = "/usr/lib/jvm/temurin-17-jdk-amd64"
+export/android/debug_keystore = "/home/runner/debug.keystore"
+export/android/debug_keystore_user = "androiddebugkey"
+export/android/debug_keystore_pass = "android"
+Android 模板文件:
+android_debug.apk
+android_release.apk
+android_source.zip
+SDK adb / apksigner:
+/usr/local/lib/android/sdk/platform-tools/adb
+/usr/local/lib/android/sdk/build-tools/36.0.0/apksigner
+/usr/local/lib/android/sdk/build-tools/35.0.1/apksigner
+/usr/local/lib/android/sdk/build-tools/37.0.0/apksigner
+project.godot 渲染设置:
+46:textures/vram_compression/import_etc2_astc=true
+48:renderer/rendering_method="mobile"
 ::endgroup::
 ::group::导入 Godot 资源
 Godot Engine v4.3.stable.official.77dcf97d8 - https://godotengine.org
@@ -44,10 +65,105 @@ Godot Engine v4.3.stable.official.77dcf97d8 - https://godotengine.org
 ::group::导出已签名 APK
 Godot Engine v4.3.stable.official.77dcf97d8 - https://godotengine.org
 
-ERROR: Cannot export project with preset "Android" due to configuration errors:
+export: begin: Exporting for Android steps: 105
+0 param: --xr_mode_regular
+1 param: --use_immersive
+	export: step 0: Creating APK...
+ADDING: assets/dexopt/baseline.prof
+ADDING: assets/dexopt/baseline.profm
+ADDING: classes.dex
+ADDING: lib/arm64-v8a/libc++_shared.so
+ADDING: lib/arm64-v8a/libgodot_android.so
+ADDING: DebugProbesKt.bin
+ADDING: kotlin-tooling-metadata.json
+ADDING: kotlin/annotation/annotation.kotlin_builtins
+ADDING: kotlin/collections/collections.kotlin_builtins
+ADDING: kotlin/coroutines/coroutines.kotlin_builtins
+ADDING: kotlin/internal/internal.kotlin_builtins
+ADDING: kotlin/kotlin.kotlin_builtins
+ADDING: kotlin/ranges/ranges.kotlin_builtins
+ADDING: kotlin/reflect/reflect.kotlin_builtins
+Adding feature android.hardware.vulkan.level
+Adding feature android.hardware.vulkan.version
+ADDING: AndroidManifest.xml
+ADDING: res/anim-v21/fragment_fast_out_extra_slow_in.xml
+ADDING: res/animator/fragment_close_enter.xml
+ADDING: res/animator/fragment_close_exit.xml
+ADDING: res/animator/fragment_fade_enter.xml
+ADDING: res/animator/fragment_fade_exit.xml
+ADDING: res/animator/fragment_open_enter.xml
+ADDING: res/animator/fragment_open_exit.xml
+ADDING: res/drawable-hdpi-v4/notification_bg_low_normal.9.png
+ADDING: res/drawable-hdpi-v4/notification_bg_low_pressed.9.png
+ADDING: res/drawable-hdpi-v4/notification_bg_normal.9.png
+ADDING: res/drawable-hdpi-v4/notification_bg_normal_pressed.9.png
+ADDING: res/drawable-hdpi-v4/notify_panel_notification_icon_bg.png
+ADDING: res/drawable-mdpi-v4/notification_bg_low_normal.9.png
+ADDING: res/drawable-mdpi-v4/notification_bg_low_pressed.9.png
+ADDING: res/drawable-mdpi-v4/notification_bg_normal.9.png
+ADDING: res/drawable-mdpi-v4/notification_bg_normal_pressed.9.png
+ADDING: res/drawable-mdpi-v4/notify_panel_notification_icon_bg.png
+ADDING: res/drawable-v21/notification_action_background.xml
+ADDING: res/drawable-v23/compat_splash_screen.xml
+ADDING: res/drawable-v23/compat_splash_screen_no_icon_background.xml
+ADDING: res/drawable-xhdpi-v4/notification_bg_low_normal.9.png
+ADDING: res/drawable-xhdpi-v4/notification_bg_low_pressed.9.png
+ADDING: res/drawable-xhdpi-v4/notification_bg_normal.9.png
+ADDING: res/drawable-xhdpi-v4/notification_bg_normal_pressed.9.png
+ADDING: res/drawable-xhdpi-v4/notify_panel_notification_icon_bg.png
+ADDING: res/drawable/compat_splash_screen.xml
+ADDING: res/drawable/compat_splash_screen_no_icon_background.xml
+ADDING: res/drawable/icon_background.xml
+ADDING: res/drawable/notification_bg.xml
+ADDING: res/drawable/notification_bg_low.xml
+ADDING: res/drawable/notification_icon_background.xml
+ADDING: res/drawable/notification_tile_bg.xml
+ADDING: res/layout-v21/notification_action.xml
+ADDING: res/layout-v21/notification_action_tombstone.xml
+ADDING: res/layout-v21/notification_template_custom_big.xml
+ADDING: res/layout-v21/notification_template_icon_group.xml
+ADDING: res/layout/custom_dialog.xml
+ADDING: res/layout/downloading_expansion.xml
+ADDING: res/layout/godot_app_layout.xml
+ADDING: res/layout/notification_template_part_chronometer.xml
+ADDING: res/layout/notification_template_part_time.xml
+ADDING: res/layout/splash_screen_view.xml
+ADDING: res/layout/status_bar_ongoing_event_progress_bar.xml
+ADDING: res/mipmap-anydpi-v26/icon.xml
+ADDING: res/mipmap-hdpi-v4/icon.png
+ADDING: res/mipmap-hdpi-v4/icon_background.png
+ADDING: res/mipmap-hdpi-v4/icon_foreground.png
+ADDING: res/mipmap-mdpi-v4/icon.png
+ADDING: res/mipmap-mdpi-v4/icon_background.png
+ADDING: res/mipmap-mdpi-v4/icon_foreground.png
+ADDING: res/mipmap-xhdpi-v4/icon.png
+ADDING: res/mipmap-xhdpi-v4/icon_background.png
+ADDING: res/mipmap-xhdpi-v4/icon_foreground.png
+ADDING: res/mipmap-xxhdpi-v4/icon.png
+ADDING: res/mipmap-xxhdpi-v4/icon_background.png
+ADDING: res/mipmap-xxhdpi-v4/icon_foreground.png
+ADDING: res/mipmap-xxxhdpi-v4/icon.png
+ADDING: res/mipmap-xxxhdpi-v4/icon_background.png
+ADDING: res/mipmap-xxxhdpi-v4/icon_foreground.png
+ADDING: res/mipmap/icon.png
+ADDING: res/mipmap/icon_background.png
+ADDING: res/mipmap/icon_foreground.png
+ADDING: res/xml/godot_provider_paths.xml
+ADDING: resources.arsc
+	export: step 1: Adding files...
+	export: step 103: Aligning APK...
+	export: step 104: Signing release APK...
+Signing binary using: 
+/usr/local/lib/android/sdk/build-tools/34.0.0/apksigner sign --verbose --ks <REDACTED> --ks-pass pass:<REDACTED> --ks-key-alias <REDACTED> /home/runner/work/MyGaMe-Studio_1/MyGaMe-Studio_1/src/yunvalley_monsoon_farm/build/yunvalley_stage1.apk
+Signed
 
-   at: _fs_changed (editor/editor_node.cpp:1012)
-ERROR: Project export for preset "Android" failed.
-   at: _fs_changed (editor/editor_node.cpp:1028)
-::error::导出失败（请查看上方 Godot 输出）
-===== 构建中止 =====
+	export: step 105: Verifying APK...
+export: end
+-rw-r--r-- 1 runner runner 23M Dec  7 14:24 /home/runner/work/MyGaMe-Studio_1/MyGaMe-Studio_1/src/yunvalley_monsoon_farm/build/yunvalley_stage1.apk
+::endgroup::
+===== 构建完成 =====
+APK: /home/runner/work/MyGaMe-Studio_1/MyGaMe-Studio_1/src/yunvalley_monsoon_farm/build/yunvalley_stage1.apk
+::group::回传 APK 到仓库
+::warning::没有 .git，跳过回传
+::endgroup::
+===== 构建完成 =====
