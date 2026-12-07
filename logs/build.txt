@@ -14,17 +14,17 @@ Loading package information...                                                  
 
 ::endgroup::
 ::group::下载 Godot 4.3 编辑器
-  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
-                                 Dload  Upload   Total   Spent    Left  Speed
-  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
-  5 47.9M    5 2477k    0     0  9294k      0  0:00:05 --:--:--  0:00:05 9294k100 47.9M  100 47.9M    0     0   129M      0 --:--:-- --:--:-- --:--:--  442M
+  % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
+                                 Dload  Upload  Total   Spent   Left   Speed
+  0      0   0      0   0      0      0      0                              0  0      0   0      0   0      0      0      0                              0  0      0   0      0   0      0      0      0                              0
+  0      0   0      0   0      0      0      0                              0100 47.94M 100 47.94M   0      0 111.6M      0                              0100 47.94M 100 47.94M   0      0 111.6M      0                              0100 47.94M 100 47.94M   0      0 111.6M      0                              0
 4.3.stable.official.77dcf97d8
 ::endgroup::
 ::group::下载 Android 导出模板
-  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
-                                 Dload  Upload   Total   Spent    Left  Speed
-  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
- 14 1023M   14  149M    0     0   146M      0  0:00:07  0:00:01  0:00:06  146M 37 1023M   37  380M    0     0   187M      0  0:00:05  0:00:02  0:00:03  229M 46 1023M   46  480M    0     0   153M      0  0:00:06  0:00:03  0:00:03  157M 55 1023M   55  570M    0     0   140M      0  0:00:07  0:00:04  0:00:03  138M 65 1023M   65  670M    0     0   132M      0  0:00:07  0:00:05  0:00:02  128M 74 1023M   74  760M    0     0   125M      0  0:00:08  0:00:06  0:00:02  121M 80 1023M   80  820M    0     0   116M      0  0:00:08  0:00:07  0:00:01 87.7M 88 1023M   88  909M    0     0   113M      0  0:00:09  0:00:08  0:00:01 87.4M 95 1023M   95  980M    0     0   108M      0  0:00:09  0:00:09 --:--:-- 81.8M100 1023M  100 1023M    0     0   108M      0  0:00:09  0:00:09 --:--:-- 80.5M
+  % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
+                                 Dload  Upload  Total   Spent   Left   Speed
+  0      0   0      0   0      0      0      0                              0  0      0   0      0   0      0      0      0                              0  0      0   0      0   0      0      0      0                              0
+  0      0   0      0   0      0      0      0                              0 42  0.99G  42 430.2M   0      0 354.8M      0   00:02   00:01   00:01 430.2M 92  0.99G  92 945.5M   0      0 427.5M      0   00:02   00:02         473.0M100  0.99G 100  0.99G   0      0 433.3M      0   00:02   00:02         473.0M100  0.99G 100  0.99G   0      0 433.3M      0   00:02   00:02         473.0M100  0.99G 100  0.99G   0      0 433.3M      0   00:02   00:02         473.0M
 模板文件数: 34
 ::endgroup::
 ::group::校验固定签名
@@ -51,16 +51,89 @@ android_release.apk
 android_source.zip
 SDK adb / apksigner:
 /usr/local/lib/android/sdk/platform-tools/adb
-/usr/local/lib/android/sdk/build-tools/36.0.0/apksigner
-/usr/local/lib/android/sdk/build-tools/35.0.1/apksigner
 /usr/local/lib/android/sdk/build-tools/37.0.0/apksigner
+/usr/local/lib/android/sdk/build-tools/36.1.0/apksigner
+/usr/local/lib/android/sdk/build-tools/34.0.0/apksigner
 project.godot 渲染设置:
-46:textures/vram_compression/import_etc2_astc=true
-48:renderer/rendering_method="mobile"
+48:textures/vram_compression/import_etc2_astc=true
+50:renderer/rendering_method="mobile"
 ::endgroup::
 ::group::导入 Godot 资源
 Godot Engine v4.3.stable.official.77dcf97d8 - https://godotengine.org
 
+cannot connect to daemon at tcp:5037: Connection refused
+::endgroup::
+::group::真引擎验证 · 主场景实跑
+主场景日志行数: 2
+主场景实跑 90 帧完成 · 零脚本错误 ✓
+::endgroup::
+::group::真引擎验证 · 阶段1 冒烟断言
+Godot Engine v4.3.stable.official.77dcf97d8 - https://godotengine.org
+
+===== 阶段1 冒烟测试开始 =====
+  [PASS] WorldLayout 数据源可访问
+  [PASS] 布局里共 67 个障碍物
+  [PASS] 农田矩形 10x6@32 正确
+  [PASS] Farm.tscn 可加载
+  [PASS] 世界底图节点存在
+  [PASS] 世界装饰节点存在
+  [PASS] 出货箱节点存在
+  [PASS] 触屏 UI 节点存在
+  [PASS] 障碍物层存在
+  [PASS] 实际生成 67 个静态碰撞体（实测 67）
+  [PASS] 10 棵树都有碰撞
+  [PASS] 5 段栅栏都有碰撞
+  [PASS] 4 面世界边界墙
+  [PASS] 出货箱有碰撞
+  [PASS] 玩家节点存在
+  [PASS] 玩家碰撞遮罩含障碍物层 2
+  [PASS] TouchUI 实例存在
+  [PASS] 弹窗默认关闭
+  [PASS] 快捷栏 12 格
+  [PASS] 支持手持种子选择
+  [PASS] 支持打开背包面板
+  [PASS] 背包弹窗可打开
+  [PASS] 背包面板已创建子节点
+  [PASS] 背包弹窗可关闭
+  [PASS] 芜菁 CropData 可加载
+  [PASS] CropData 生长天数/种子价/售价齐全
+  [PASS] CropData 季节限制存在
+  [PASS] CropData 5 张阶段贴图路径
+  [PASS] 成熟阶段贴图可解析
+  [PASS] 潮豆 CropData 5 天成熟
+  [PASS] 物品图标可解析
+  [PASS] CropManager 存在
+  [PASS] 农田 10x6 = 60 格（实测 60）
+  [PASS] 格子状态查询接口存在
+  [PASS] 初始为「未开垦」
+  [PASS] 锄头 →「已开垦」
+  [PASS] 开垦扣 4 点体力
+  [PASS] 再按锄头 →「有作物」
+  [PASS] 播下的是风铃芜菁
+  [PASS] 播种扣 1 颗种子
+  [PASS] 播种再扣 2 点体力
+  [PASS] 水壶 → 今日已浇水
+  [PASS] 浇水再扣 3 点体力
+  [PASS] 浇水 4 次跨 4 天后成熟（实测 growth=4）
+  [PASS] CropData.is_mature 判定为成熟
+  [PASS] 未浇水的作物跨天不生长（晴天）
+  [PASS] 收获后回到「已开垦」可连种
+  [PASS] 收获物进入背包
+  [PASS] 收获本身不加金币（需出货）
+  [PASS] 出货 1 个芜菁得 60 G（实测 60）
+  [PASS] 金币增加 60 G
+  [PASS] 出货后背包扣除
+  [PASS] 四步引导随操作推进（实测 step=4）
+  [PASS] 7 个 8-bit 音效已装配
+  [PASS] 体力可从存档恢复
+  [PASS] 引导进度可从存档恢复
+===== 检查 56 项，失败 0 项 =====
+SMOKE_RESULT: PASS
+WARNING: ObjectDB instances leaked at exit (run with --verbose for details).
+     at: cleanup (core/object/object.cpp:2284)
+ERROR: 6 resources still in use at exit (run with --verbose for details).
+   at: clear (core/io/resource.cpp:604)
+冒烟断言全部通过 ✓
 ::endgroup::
 ::group::导出已签名 APK
 Godot Engine v4.3.stable.official.77dcf97d8 - https://godotengine.org
@@ -155,11 +228,16 @@ ADDING: resources.arsc
 	export: step 104: Signing release APK...
 Signing binary using: 
 /usr/local/lib/android/sdk/build-tools/34.0.0/apksigner sign --verbose --ks <REDACTED> --ks-pass pass:<REDACTED> --ks-key-alias <REDACTED> /home/runner/work/MyGaMe-Studio_1/MyGaMe-Studio_1/src/yunvalley_monsoon_farm/build/yunvalley_stage1.apk
+WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::loadLibrary has been called by org.conscrypt.NativeLibraryUtil in an unnamed module (file:/usr/local/lib/android/sdk/build-tools/34.0.0/lib/apksigner.jar)
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+
 Signed
 
 	export: step 105: Verifying APK...
 export: end
--rw-r--r-- 1 runner runner 23M Dec  7 15:54 /home/runner/work/MyGaMe-Studio_1/MyGaMe-Studio_1/src/yunvalley_monsoon_farm/build/yunvalley_stage1.apk
+-rw-r--r-- 1 runner runner 23M Dec  7 19:34 /home/runner/work/MyGaMe-Studio_1/MyGaMe-Studio_1/src/yunvalley_monsoon_farm/build/yunvalley_stage1.apk
 ::group::校验 APK 签名指纹
 签名块: META-INF/YUNVALLE.RSA
 APK  证书 SHA256: 8C7E97F9F576FC54A78188505F6E66F8C7D779954904A39D5F4780B7B1E8ADFA
