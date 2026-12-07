@@ -8,12 +8,9 @@ on:
 permissions:
   contents: write
   actions: read
-concurrency:
-  group: apk-build
-  cancel-in-progress: true
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       # 不使用任何 uses: action，彻底避开 Node.js 24 强迁移导致的 checkout 崩溃
