@@ -1,0 +1,53 @@
+工程目录: /home/runner/work/MyGaMe-Studio_1/MyGaMe-Studio_1/src/yunvalley_monsoon_farm
+::group::定位 JDK
+JAVA_HOME=/usr/lib/jvm/temurin-17-jdk-amd64
+openjdk version "17.0.21.1" 2026-11-17
+OpenJDK Runtime Environment Temurin-17.0.21.1+2 (build 17.0.21.1+2)
+::endgroup::
+::group::定位 Android SDK
+ANDROID_HOME=/usr/local/lib/android/sdk
+::endgroup::
+::group::准备 Android SDK 组件
+sdkmanager=/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager
+yes: standard output: Broken pipe
+Loading package information...                                                  Loading local repository...                                                     [                                       ] 3% Loading local repository...        [                                       ] 3% Fetch remote repository...         [=                                      ] 3% Fetch remote repository...         [=                                      ] 4% Fetch remote repository...         [=                                      ] 5% Fetch remote repository...         [==                                     ] 5% Fetch remote repository...         [==                                     ] 6% Fetch remote repository...         [==                                     ] 7% Fetch remote repository...         [==                                     ] 7% Computing updates...               [===                                    ] 8% Computing updates...               [===                                    ] 10% Computing updates...              [=======================================] 100% Computing updates...             
+
+::endgroup::
+::group::下载 Godot 4.3 编辑器
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100 47.9M  100 47.9M    0     0  53.7M      0 --:--:-- --:--:-- --:--:-- 67.5M
+4.3.stable.official.77dcf97d8
+::endgroup::
+::group::下载 Android 导出模板
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+  0 1023M    0 49125    0     0   133k      0  2:11:17 --:--:--  2:11:17  133k 10 1023M   10  106M    0     0  78.3M      0  0:00:13  0:00:01  0:00:12  106M 46 1023M   46  476M    0     0   201M      0  0:00:05  0:00:02  0:00:03  238M 82 1023M   82  846M    0     0   251M      0  0:00:04  0:00:03  0:00:01  282M100 1023M  100 1023M    0     0   266M      0  0:00:03  0:00:03 --:--:--  294M
+模板文件数: 34
+::endgroup::
+::group::生成调试签名
+Generating 2,048 bit RSA key pair and self-signed certificate (SHA256withRSA) with a validity of 10,000 days
+	for: CN=Android Debug, O=Android, C=US
+[Storing /home/runner/debug.keystore]
+keystore=/home/runner/debug.keystore
+::endgroup::
+::group::写入 Godot 导出配置
+EditorSettings: /home/runner/.config/godot/editor_settings-4.3.tres
+导出预设已写入签名路径
+::endgroup::
+::group::导入 Godot 资源
+Godot Engine v4.3.stable.official.77dcf97d8 - https://godotengine.org
+
+::endgroup::
+::group::导出已签名 APK
+Godot Engine v4.3.stable.official.77dcf97d8 - https://godotengine.org
+
+ERROR: Cannot export project with preset "Android" due to configuration errors:
+
+   at: _fs_changed (editor/editor_node.cpp:1012)
+ERROR: Project export for preset "Android" failed.
+   at: _fs_changed (editor/editor_node.cpp:1028)
+::error::导出失败（请查看上方 Godot 输出）
+===== 构建中止 =====
