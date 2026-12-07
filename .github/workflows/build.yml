@@ -52,6 +52,15 @@ jobs:
         run: |
           set -o pipefail
           bash "$PROJECT/ci_build.sh" 2>&1 | tee /tmp/build.log
+      - name: 拦截脚本解析错误
+        shell: bash
+        run: |
+          if grep -qE 'SCRIPT ERROR|Parse Error|Compile Error|Failed to load script' /tmp/build.log; then
+            echo "::error::GDScript 解析/编译错误，禁止交付 APK"
+            grep -E 'SCRIPT ERROR|Parse Error|Compile Error|Failed to load script' /tmp/build.log | head -20
+            exit 1
+          fi
+          echo "脚本编译零错误"
       - name: 回传构建日志（无论成败）
         if: always()
         shell: bash
