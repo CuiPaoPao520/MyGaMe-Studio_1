@@ -17,14 +17,14 @@ Loading package information...                                                  
   % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
                                  Dload  Upload  Total   Spent   Left   Speed
   0      0   0      0   0      0      0      0                              0  0      0   0      0   0      0      0      0                              0  0      0   0      0   0      0      0      0                              0
-  0      0   0      0   0      0      0      0                              0100 47.94M 100 47.94M   0      0 111.6M      0                              0100 47.94M 100 47.94M   0      0 111.6M      0                              0100 47.94M 100 47.94M   0      0 111.6M      0                              0
+  0      0   0      0   0      0      0      0                              0100 47.94M 100 47.94M   0      0 151.8M      0                              0100 47.94M 100 47.94M   0      0 151.7M      0                              0100 47.94M 100 47.94M   0      0 151.7M      0                              0
 4.3.stable.official.77dcf97d8
 ::endgroup::
 ::group::下载 Android 导出模板
   % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
                                  Dload  Upload  Total   Spent   Left   Speed
   0      0   0      0   0      0      0      0                              0  0      0   0      0   0      0      0      0                              0  0      0   0      0   0      0      0      0                              0
-  0      0   0      0   0      0      0      0                              0 42  0.99G  42 430.2M   0      0 354.8M      0   00:02   00:01   00:01 430.2M 92  0.99G  92 945.5M   0      0 427.5M      0   00:02   00:02         473.0M100  0.99G 100  0.99G   0      0 433.3M      0   00:02   00:02         473.0M100  0.99G 100  0.99G   0      0 433.3M      0   00:02   00:02         473.0M100  0.99G 100  0.99G   0      0 433.3M      0   00:02   00:02         473.0M
+  0      0   0      0   0      0      0      0                              0 23  0.99G  23 238.9M   0      0 207.9M      0   00:04   00:01   00:03 237.0M 42  0.99G  42 433.6M   0      0 201.8M      0   00:05   00:02   00:03 216.0M 51  0.99G  51 528.3M   0      0 167.9M      0   00:06   00:03   00:03 175.7M 68  0.99G  68 700.5M   0      0 168.9M      0   00:06   00:04   00:02 174.9M 92  0.99G  92 941.8M   0      0 182.9M      0   00:05   00:05         188.0M 96  0.99G  96 992.6M   0      0 161.4M      0   00:06   00:06         150.7M 97  0.99G  97  0.97G   0      0 139.9M      0   00:07   00:07         113.4M100  0.99G 100  0.99G   0      0 141.4M      0   00:07   00:07         113.4M100  0.99G 100  0.99G   0      0 141.4M      0   00:07   00:07         113.4M100  0.99G 100  0.99G   0      0 141.4M      0   00:07   00:07         113.4M
 模板文件数: 34
 ::endgroup::
 ::group::校验固定签名
@@ -55,13 +55,12 @@ SDK adb / apksigner:
 /usr/local/lib/android/sdk/build-tools/36.1.0/apksigner
 /usr/local/lib/android/sdk/build-tools/34.0.0/apksigner
 project.godot 渲染设置:
-48:textures/vram_compression/import_etc2_astc=true
-50:renderer/rendering_method="mobile"
+51:textures/vram_compression/import_etc2_astc=true
+53:renderer/rendering_method="mobile"
 ::endgroup::
 ::group::导入 Godot 资源
 Godot Engine v4.3.stable.official.77dcf97d8 - https://godotengine.org
 
-cannot connect to daemon at tcp:5037: Connection refused
 ::endgroup::
 ::group::真引擎验证 · 主场景实跑
 主场景日志行数: 2
@@ -70,9 +69,9 @@ cannot connect to daemon at tcp:5037: Connection refused
 ::group::真引擎验证 · 阶段1 冒烟断言
 Godot Engine v4.3.stable.official.77dcf97d8 - https://godotengine.org
 
-===== 阶段1 冒烟测试开始 =====
+===== 阶段1+2 冒烟测试开始 =====
   [PASS] WorldLayout 数据源可访问
-  [PASS] 布局里共 67 个障碍物
+  [PASS] 布局里共 69 个障碍物（阶段2 新增 2 个交互点）
   [PASS] 农田矩形 10x6@32 正确
   [PASS] Farm.tscn 可加载
   [PASS] 世界底图节点存在
@@ -80,11 +79,13 @@ Godot Engine v4.3.stable.official.77dcf97d8 - https://godotengine.org
   [PASS] 出货箱节点存在
   [PASS] 触屏 UI 节点存在
   [PASS] 障碍物层存在
-  [PASS] 实际生成 67 个静态碰撞体（实测 67）
+  [PASS] 实际生成 69 个静态碰撞体（实测 69）
   [PASS] 10 棵树都有碰撞
   [PASS] 5 段栅栏都有碰撞
   [PASS] 4 面世界边界墙
   [PASS] 出货箱有碰撞
+  [PASS] 种子铺店主有碰撞
+  [PASS] 订单板有碰撞
   [PASS] 玩家节点存在
   [PASS] 玩家碰撞遮罩含障碍物层 2
   [PASS] TouchUI 实例存在
@@ -95,6 +96,8 @@ Godot Engine v4.3.stable.official.77dcf97d8 - https://godotengine.org
   [PASS] 背包弹窗可打开
   [PASS] 背包面板已创建子节点
   [PASS] 背包弹窗可关闭
+  [PASS] 种子商店面板可打开
+  [PASS] 居民订单面板可打开
   [PASS] 芜菁 CropData 可加载
   [PASS] CropData 生长天数/种子价/售价齐全
   [PASS] CropData 季节限制存在
@@ -127,11 +130,45 @@ Godot Engine v4.3.stable.official.77dcf97d8 - https://godotengine.org
   [PASS] 7 个 8-bit 音效已装配
   [PASS] 体力可从存档恢复
   [PASS] 引导进度可从存档恢复
-===== 检查 56 项，失败 0 项 =====
+  [PASS] 种子商店有 2 件商品（实测 2）
+  [PASS] 种子单价来自 ItemData（20 / 32 G）
+  [PASS] 金币充足时可买
+  [PASS] 购买 2 袋风铃芜菁种子成功
+  [PASS] 购买扣 40 G（实测 40）
+  [PASS] 种子入包且堆叠（实测 8）
+  [PASS] add_item 尊重 max_stack，不吞掉超额部分
+  [PASS] 芜菁种子堆到 99 封顶
+  [PASS] has_item 查询正确
+  [PASS] has_item 超出数量返回 false
+  [PASS] 金币不足时拒绝购买
+  [PASS] 被拒绝后金币不变
+  [PASS] 每天生成 1~3 张订单（实测 1）
+  [PASS] 新订单全部为待交状态
+  [PASS] 订单初始 status=open
+  [PASS] 订单含金币与好感奖励
+  [PASS] 春芽订单只要求当季可种的芜菁（验收链不会卡死）
+  [PASS] 提交订单成功
+  [PASS] 订单金币到账 +100 G（实测 100）
+  [PASS] 提交扣掉指定数量的作物
+  [PASS] 居民好感增加（实测 0 → 2）
+  [PASS] 好感记在对应居民名下
+  [PASS] 订单状态变已交付
+  [PASS] 同一张订单不能重复提交
+  [PASS] 存档文件可读取
+  [PASS] 存档是合法 JSON
+  [PASS] 存档版本 v4
+  [PASS] 存档含背包与金币
+  [PASS] 存档含订单状态与好感
+  [PASS] 存档里确实存了订单条目
+  [PASS] 重进后金币保留（620 G）
+  [PASS] 重进后背包作物数量保留
+  [PASS] 重进后订单待交状态保留
+  [PASS] 重进后好感保留
+===== 检查 94 项，失败 0 项 =====
 SMOKE_RESULT: PASS
 WARNING: ObjectDB instances leaked at exit (run with --verbose for details).
      at: cleanup (core/object/object.cpp:2284)
-ERROR: 6 resources still in use at exit (run with --verbose for details).
+ERROR: 5 resources still in use at exit (run with --verbose for details).
    at: clear (core/io/resource.cpp:604)
 冒烟断言全部通过 ✓
 ::endgroup::
@@ -237,7 +274,7 @@ Signed
 
 	export: step 105: Verifying APK...
 export: end
--rw-r--r-- 1 runner runner 23M Dec  7 19:34 /home/runner/work/MyGaMe-Studio_1/MyGaMe-Studio_1/src/yunvalley_monsoon_farm/build/yunvalley_stage1.apk
+-rw-r--r-- 1 runner runner 23M Dec  8 00:18 /home/runner/work/MyGaMe-Studio_1/MyGaMe-Studio_1/src/yunvalley_monsoon_farm/build/yunvalley_stage1.apk
 ::group::校验 APK 签名指纹
 签名块: META-INF/YUNVALLE.RSA
 APK  证书 SHA256: 8C7E97F9F576FC54A78188505F6E66F8C7D779954904A39D5F4780B7B1E8ADFA
