@@ -2,4 +2,12 @@
 <resources>
     <string name="app_name">PinyinIME</string>
     <string name="settings_name">PinyinIME 设置</string>
+    <string name="action_enable_ime">去启用输入法</string>
+    <string name="action_switch_ime">切换输入法</string>
+    <string name="action_ime_settings">输入法设置</string>
+    <string name="status_enabled">状态：已启用 ✓\n可在任意输入框切换到「拼音」使用。</string>
+    <string name="status_disabled">状态：尚未启用 ✗\n「切换输入法」列表只显示已启用的输入法，请先点下方按钮启用。</string>
+    <string name="enable_hint">启用路径：设置 → 更多设置/系统 → 语言与输入法 → 管理键盘/虚拟键盘 → 开启 PinyinIME（不同 MIUI 版本名称略有差异）。启用后回到本页点「切换输入法」即可选中。</string>
+    <string name="enable_first">请先在系统设置里启用 PinyinIME</string>
+    <string name="open_settings_failed">无法打开系统设置，请手动进入「语言和输入法」</string>
 </resources>
