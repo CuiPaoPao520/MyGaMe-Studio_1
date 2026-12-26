@@ -1,0 +1,198 @@
+package com.pinyinime
+
+/**
+ * ImeSession.kt — 翻译自桌面 core/session.py 的输入会话状态机。
+ *
+ * 纯 Kotlin，无 Android 依赖：字母入缓存 → 切分 → 取候选 → 翻页 →
+ * 选词 → 上屏 → 清缓存，全部逻辑在这里，与 UI/系统解耦。
+ * feed(key) 返回 FeedResult(state, consumed)：
+ *  - 非编辑态：任何键 consumed=false 透传，状态不变；
+ *  - 编辑态：字母/数字 1-9/空格/ESC/退格/翻页 consumed=true；
+ *  - 编辑态未知符号键（含 '<','>'，留 v2）：先 cancel() 再透传。
+ * composing 由 activate()/deactivate() 控制；上屏后 reset() 只清缓存，
+ * 保持编辑态可连续输入。
+ *
+ * 【约束 3】词库由 lexiconProvider 提供；未加载完成时返回 null，
+ * 候选为空但输入流程不崩溃（降级）。
+ */
+
+/** 只读快照：候选栏唯一渲染依据（候选列表, 当前页, 高亮索引）。 */
+data class SessionState(
+    val buffer: String,
+    val composing: Boolean,
+    val candidates: List<String>,   // 当前页候选词（已排序、已分页）
+    val page: Int,                  // 0-based，显示层 +1
+    val pageCount: Int,             // 总页数，无候选为 0
+    val highlight: Int              // 页内 0-based
+)
+
+data class FeedResult(val state: SessionState, val consumed: Boolean)
+
+class ImeSession(
+    private val lexiconProvider: () -> Lexicon?,
+    private val splitter: PinyinSplitter = PinyinSplitter,
+    private val onCommit: (String) -> Unit
+) {
+    /** 候选数，由设置界面热更新。 */
+    var pageSize: Int = 5
+        set(value) {
+            field = if (value in 1..9) value else 5
+            refreshCandidates()
+        }
+
+    private var buffer = ""
+    private var composing = false
+    private var cands: List<Entry> = emptyList()
+    private var page = 0
+    private var highlight = 0
+
+    companion object {
+        const val KEY_SPACE = "space"
+        const val KEY_ESC = "esc"
+        const val KEY_BACKSPACE = "backspace"
+        const val KEY_NEXT_PAGE = "next_page"
+        const val KEY_PREV_PAGE = "prev_page"
+        const val KEY_ENTER = "enter"
+
+        // 物理键/别名 → 逻辑键名（翻页键仅 -/= 一对；</> 留 v2）
+        private val NORM = mapOf(
+            " " to KEY_SPACE,
+            KEY_SPACE to KEY_SPACE,
+            KEY_ESC to KEY_ESC,
+            KEY_BACKSPACE to KEY_BACKSPACE,
+            KEY_NEXT_PAGE to KEY_NEXT_PAGE,
+            KEY_PREV_PAGE to KEY_PREV_PAGE,
+            "-" to KEY_PREV_PAGE,
+            "=" to KEY_NEXT_PAGE
+        )
+    }
+
+    /** 进入中文编辑态；IME 键盘弹出时由 ImeService.onStartInputView 调用。 */
+    fun activate(): SessionState {
+        composing = true
+        return state()
+    }
+
+    /** 退出中文编辑态并清缓存（不上屏）；IME 收起时调用。 */
+    fun deactivate(): SessionState {
+        composing = false
+        reset()
+        return state()
+    }
+
+    /** 唯一按键入口：处理一个逻辑键名，返回 FeedResult(state, consumed)。 */
+    fun feed(key: String): FeedResult {
+        if (!composing) return FeedResult(state(), false)
+        val k = normalize(key)
+        when (k) {
+            KEY_ESC -> { cancel(); return FeedResult(state(), true) }
+            KEY_BACKSPACE -> { backspace(); return FeedResult(state(), true) }
+            KEY_NEXT_PAGE -> { nextPage(); return FeedResult(state(), true) }
+            KEY_PREV_PAGE -> { prevPage(); return FeedResult(state(), true) }
+            KEY_SPACE -> { select(highlight); return FeedResult(state(), true) }
+        }
+        if (k.length == 1 && k[0] in '1'..'9') {
+            select(k[0] - '1')
+            return FeedResult(state(), true)
+        }
+        if (k.length == 1 && k[0] in 'a'..'z') {
+            buffer += k
+            refreshCandidates()
+            return FeedResult(state(), true)
+        }
+        // 编辑态未知符号键（含 '</>' v2 保留键）：先 cancel 再透传
+        cancel()
+        return FeedResult(state(), false)
+    }
+
+    private fun normalize(key: String): String {
+        val lower = key.lowercase()
+        return NORM[lower] ?: lower
+    }
+
+    /** 返回当前只读快照。 */
+    fun state(): SessionState {
+        val count = pageCount
+        val start = page * pageSize
+        val words = if (start < cands.size)
+            cands.subList(start, minOf(start + pageSize, cands.size)).map { it.word }
+        else emptyList()
+        return SessionState(buffer, composing, words, page, count, highlight)
+    }
+
+    val pageCount: Int
+        get() = (cands.size + pageSize - 1) / pageSize
+
+    val allCandidates: List<String>
+        get() = cands.map { it.word }
+
+    /** 按 buffer 重新切分 + 双索引前缀匹配 + 词频排序，重置页与高亮。 */
+    fun refreshCandidates() {
+        val lex = lexiconProvider()
+        cands = if (lex == null) emptyList()
+        else lex.lookup(splitter.split(buffer))
+        page = 0
+        highlight = 0
+    }
+
+    /** 词库异步加载完成后由 ImeService 调用，补一次刷新。 */
+    fun refresh(): SessionState {
+        refreshCandidates()
+        return state()
+    }
+
+    /** 下一页，循环到 0；无候选时不变。 */
+    fun nextPage(): SessionState {
+        if (pageCount > 0) {
+            page = (page + 1) % pageCount
+            highlight = 0
+        }
+        return state()
+    }
+
+    /** 上一页，循环到末页；无候选时不变。 */
+    fun prevPage(): SessionState {
+        if (pageCount > 0) {
+            page = (page - 1 + pageCount) % pageCount
+            highlight = 0
+        }
+        return state()
+    }
+
+    /** 按页内索引选词 → onCommit(word) → reset()。越界则忽略。 */
+    fun select(index: Int): SessionState {
+        if (index in 0 until pageSize) {
+            val pos = page * pageSize + index
+            if (pos < cands.size) {
+                onCommit(cands[pos].word)
+                reset()
+            }
+        }
+        return state()
+    }
+
+    /** ESC：清缓存、退出编辑态，不上屏。 */
+    fun cancel(): SessionState {
+        composing = false
+        reset()
+        return state()
+    }
+
+    /** 删缓存末位并重算候选；空缓存时不变（仍保持编辑态）。 */
+    fun backspace(): SessionState {
+        if (buffer.isNotEmpty()) {
+            buffer = buffer.dropLast(1)
+            refreshCandidates()
+        }
+        return state()
+    }
+
+    /** 清空缓存、候选、页、高亮；不改变 composing。 */
+    fun reset(): SessionState {
+        buffer = ""
+        cands = emptyList()
+        page = 0
+        highlight = 0
+        return state()
+    }
+}

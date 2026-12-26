@@ -1,0 +1,37 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'com.pinyinime'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.pinyinime'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    // AGP 8.x + Android Studio 需 JDK 17（详见 README「Android 本地构建步骤」）
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+}
+
+dependencies {
+    // 零第三方库：只用 Kotlin stdlib（由 kotlin.android 插件提供）与 android.* 平台 API。
+    // 不引 Compose、Coroutines、Chaquopy 或任何 Python 运行时。
+}

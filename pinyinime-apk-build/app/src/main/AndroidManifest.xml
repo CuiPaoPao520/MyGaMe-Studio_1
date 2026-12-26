@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application
+        android:allowBackup="true"
+        android:label="@string/app_name"
+        android:supportsRtl="true">
+
+        <!-- 约束 5：IME service 声明，少任何一项系统设置里都看不到这个 IME -->
+        <service
+            android:name=".ImeService"
+            android:permission="android.permission.BIND_INPUT_METHOD"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/method" />
+        </service>
+
+        <!-- method.xml 的 android:settingsActivity 指向的设置界面 -->
+        <activity
+            android:name=".SettingsActivity"
+            android:label="@string/settings_name"
+            android:exported="true" />
+    </application>
+
+</manifest>

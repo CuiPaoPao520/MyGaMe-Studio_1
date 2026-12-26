@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 约束 5：IME subtype 配置 + settingsActivity，系统设置里识别本 IME 的必要文件 -->
+<input-method xmlns:android="http://schemas.android.com/apk/res/android"
+    android:settingsActivity="com.pinyinime.SettingsActivity">
+    <subtype
+        android:label="拼音"
+        android:imeSubtypeLocale="zh_CN"
+        android:imeSubtypeMode="keyboard" />
+</input-method>
