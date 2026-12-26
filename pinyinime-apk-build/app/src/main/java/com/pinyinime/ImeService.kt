@@ -140,10 +140,9 @@ class ImeService : InputMethodService() {
         if (key == ImeSession.KEY_ENTER) {
             session.cancel()
             currentInputConnection?.setComposingText("", 1)
-            val ic = currentInputConnection
-            if (ic != null && !ic.sendDefaultEditorAction(true)) {
-                ic.commitText("\n", 1)
-            }
+            // sendDefaultEditorAction 是 InputMethodService 的方法（非 InputConnection）：
+            // 有 editor action 就执行，没有则由框架发送回车键事件。
+            sendDefaultEditorAction(true)
             setCandidatesViewShown(false)
             session.activate()
             return
