@@ -39,6 +39,12 @@ class MainActivity : Activity() {
             text = getString(R.string.app_name)
             textSize = 24f
         }
+        // 阶段七：引导页展示当前版本，方便确认真机装的是哪一版
+        val versionText = TextView(this).apply {
+            text = getString(R.string.version_label, readVersionName())
+            textSize = 12f
+            setPadding(0, 8, 0, 0)
+        }
         statusText = TextView(this).apply {
             textSize = 16f
             setPadding(0, 24, 0, 32)
@@ -65,6 +71,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(title)
+        root.addView(versionText)
         root.addView(statusText)
         root.addView(enableButton)
         root.addView(switchButton)
@@ -77,6 +84,14 @@ class MainActivity : Activity() {
         super.onResume()
         statusText.text = if (isImeEnabled())
             getString(R.string.status_enabled) else getString(R.string.status_disabled)
+    }
+
+    /** 从 PackageManager 读当前 versionName，避免版本号在代码里维护两份。 */
+    @Suppress("DEPRECATION")
+    private fun readVersionName(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "-"
+    } catch (e: Exception) {
+        "-"
     }
 
     /** 本 IME 是否已在系统「已启用的输入法」列表中。 */

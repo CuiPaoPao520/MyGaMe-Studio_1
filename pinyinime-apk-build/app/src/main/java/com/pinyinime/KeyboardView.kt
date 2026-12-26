@@ -35,6 +35,9 @@ import android.widget.TextView
  *  - 长按空格回调 onSwitchKeyboard → 系统输入法选择器（键盘切换）；
  *  - ⌫ 长按 400ms 后每 70ms 连删；回车文字由 ImeService 依 EditorInfo 注入。
  *
+ * 【阶段七 · 体验微调】行高 48→50dp、圆角 7→8dp、字母字号 19→20sp、
+ * 功能键 15→16sp、底部留白加大，按键更舒展、误触更少；三页切换仍恒定 4 行。
+ *
  * 【阶段五保持】本 View 挂进 ImeService 的 InputView 根容器，与候选栏同窗口，
  * 高度恒定，应用输入框不会被二次 resize 遮挡。
  * 【沙盒不可验证，需本地 Android Studio 验证】
@@ -118,7 +121,8 @@ class MinimalKeyboardView @JvmOverloads constructor(
     init {
         orientation = VERTICAL
         setBackgroundColor(Color.parseColor(COLOR_BG))
-        setPadding(dp(3), dp(6), dp(3), dp(6))
+        // 阶段七：行高 48→50dp、底部留白 6→8dp，按键更舒展、不误触
+        setPadding(dp(3), dp(7), dp(3), dp(8))
         buildRows()
     }
 
@@ -151,7 +155,7 @@ class MinimalKeyboardView @JvmOverloads constructor(
     private fun newRow(): LinearLayout = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(48))
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(50))
     }
 
     /** 切页只重建 4 行，总高度恒定，不触发 IME 窗口高度变化。 */
@@ -191,7 +195,7 @@ class MinimalKeyboardView @JvmOverloads constructor(
         }
         fun gd(color: String) = GradientDrawable().apply {
             setColor(Color.parseColor(color))
-            cornerRadius = dp(7).toFloat()
+            cornerRadius = dp(8).toFloat()
         }
         return StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_pressed), gd(pressed))
@@ -200,7 +204,7 @@ class MinimalKeyboardView @JvmOverloads constructor(
     }
 
     /** 建立一个按键；weight 为本行权重，总权重统一为 10 以对齐各行。 */
-    private fun makeKey(label: String, weight: Float, face: Face, size: Float = 19f): TextView {
+    private fun makeKey(label: String, weight: Float, face: Face, size: Float = 20f): TextView {
         return TextView(context).apply {
             text = label
             textSize = size
@@ -268,7 +272,7 @@ class MinimalKeyboardView @JvmOverloads constructor(
         addRow { row -> for (s in SYM_ROW1) row.addView(textKey(s)) }
         addRow { row -> for (s in SYM_ROW2) row.addView(textKey(s)) }
         addRow { row ->
-            val more = makeKey("更多", 1.5f, Face.FUNCTION, 15f)
+            val more = makeKey("更多", 1.5f, Face.FUNCTION, 16f)
             more.setOnClickListener { page = Page.MORE; buildRows() }
             row.addView(more)
             for (s in SYM_ROW3) row.addView(textKey(s))
@@ -281,7 +285,7 @@ class MinimalKeyboardView @JvmOverloads constructor(
         addRow { row -> for (s in MORE_ROW1) row.addView(textKey(s)) }
         addRow { row -> for (s in MORE_ROW2) row.addView(textKey(s)) }
         addRow { row ->
-            val back = makeKey("常用", 1.5f, Face.FUNCTION, 15f)
+            val back = makeKey("常用", 1.5f, Face.FUNCTION, 16f)
             back.setOnClickListener { page = Page.SYMBOLS; buildRows() }
             row.addView(back)
             for (s in MORE_ROW3) row.addView(textKey(s))
@@ -296,18 +300,18 @@ class MinimalKeyboardView @JvmOverloads constructor(
      */
     private fun buildFunctionRow(pageSwitchLabel: String, pageSwitch: () -> Unit) {
         addRow { row ->
-            val sym = makeKey(pageSwitchLabel, 1.5f, Face.FUNCTION, 15f)
+            val sym = makeKey(pageSwitchLabel, 1.5f, Face.FUNCTION, 16f)
             sym.setOnClickListener { pageSwitch(); buildRows() }
             row.addView(sym)
             row.addView(modeKey())
 
-            val space = makeKey("空格", 4.5f, Face.LETTER, 16f)
+            val space = makeKey("空格", 4.5f, Face.LETTER, 17f)
             space.setOnClickListener { onSpace?.invoke() }
             space.isLongClickable = true
             space.setOnLongClickListener { onSwitchKeyboard?.invoke(); true }
             row.addView(space)
 
-            val enter = makeKey(enterLabel, 2.5f, Face.ACCENT, 16f)
+            val enter = makeKey(enterLabel, 2.5f, Face.ACCENT, 17f)
             enter.setOnClickListener { onEnter?.invoke() }
             enterKey = enter
             row.addView(enter)
@@ -316,7 +320,7 @@ class MinimalKeyboardView @JvmOverloads constructor(
 
     /** 中/英键：只刷新文字与大小写，不重建整页，避免键盘闪烁。 */
     private fun modeKey(): TextView {
-        val v = makeKey(if (chineseMode) "中" else "英", 1.5f, Face.FUNCTION, 17f)
+        val v = makeKey(if (chineseMode) "中" else "英", 1.5f, Face.FUNCTION, 18f)
         v.setOnClickListener {
             chineseMode = !chineseMode
             if (!chineseMode) {

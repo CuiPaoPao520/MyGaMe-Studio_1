@@ -2,6 +2,7 @@
 <resources>
     <string name="app_name">小崔输入法</string>
     <string name="settings_name">小崔输入法 设置</string>
+    <string name="version_label">版本：%1$s</string>
     <string name="action_enable_ime">去启用输入法</string>
     <string name="action_switch_ime">切换输入法</string>
     <string name="action_ime_settings">输入法设置</string>

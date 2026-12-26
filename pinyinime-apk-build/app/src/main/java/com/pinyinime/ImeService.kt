@@ -53,6 +53,10 @@ import android.widget.Toast
  * 中英状态与键盘双向同步；组句/单字降级由 ImeSession.refreshCandidates
  * 追加 Composer.compose 结果，长拼音串（nihaoyama）不再候选空白。
  *
+ * 【阶段七 · 体验迭代 v1.0.1】候选栏横滑 + 分隔线 + 按压反馈 + 分音节拼音显示
+ * +「⌄」收起键盘；键盘行高/圆角/字号微调；词库 50773 条；
+ * 版本按 tools/bump_version.py 每次 +0.0.1（1.0.9 → 1.1.0）。
+ *
  * 配置（候选数、字号）走 SharedPreferences，由 SettingsActivity 写入。
  * 【沙盒不可验证，需本地 Android Studio 验证】
  */
@@ -116,6 +120,7 @@ class ImeService : InputMethodService() {
                 onClear = {
                     applyComposingAndRender(session.reset())
                 }
+                onHide = { this@ImeService.requestHideSelf(0) }
                 render(session.state())       // 创建即渲染，避免空白栏
             }
         }

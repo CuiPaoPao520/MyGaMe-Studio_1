@@ -23,7 +23,8 @@ data class SessionState(
     val candidates: List<String>,   // 当前页候选词（已排序、已分页）
     val page: Int,                  // 0-based，显示层 +1
     val pageCount: Int,             // 总页数，无候选为 0
-    val highlight: Int              // 页内 0-based
+    val highlight: Int,             // 页内 0-based
+    val displayPinyin: String = ""  // 阶段七：分音节显示串（ni'hao'ya），候选栏易读性
 )
 
 data class FeedResult(val state: SessionState, val consumed: Boolean)
@@ -42,6 +43,8 @@ class ImeSession(
 
     private var buffer = ""
     private var composing = false
+    /** 阶段七：与 buffer 同步的分音节显示串，仅渲染用，不参与切分。 */
+    private var displayPinyin = ""
     private var cands: List<Entry> = emptyList()
     private var page = 0
     private var highlight = 0
@@ -117,7 +120,7 @@ class ImeSession(
         val words = if (start < cands.size)
             cands.subList(start, minOf(start + pageSize, cands.size)).map { it.word }
         else emptyList()
-        return SessionState(buffer, composing, words, page, count, highlight)
+        return SessionState(buffer, composing, words, page, count, highlight, displayPinyin)
     }
 
     val pageCount: Int
@@ -135,10 +138,11 @@ class ImeSession(
      */
     fun refreshCandidates() {
         val lex = lexiconProvider()
+        val plans = splitter.split(buffer)
+        displayPinyin = pinyinDisplay(plans, buffer)
         if (lex == null) {
             cands = emptyList()
         } else {
-            val plans = splitter.split(buffer)
             val merged = ArrayList<Entry>()
             val seen = HashSet<String>()
             for (e in lex.lookup(plans, 200)) {
@@ -151,6 +155,18 @@ class ImeSession(
         }
         page = 0
         highlight = 0
+    }
+
+    /**
+     * 阶段七：把连续字母缓存转成分音节显示串（nihaoya → ni'hao'ya），
+     * 取排序最靠前的完整全拼方案；无完整方案时原样返回 buffer。
+     * 纯展示用途，不改切分/查表结果，也不触碰桌面 core/session.py。
+     */
+    private fun pinyinDisplay(plans: List<PinyinSplitter.SplitPlan>, buf: String): String {
+        if (buf.isEmpty()) return ""
+        val full = plans.firstOrNull { it.indexKind == "pinyin" && !it.lastIsPrefix }
+        return if (full != null && full.syllables.isNotEmpty())
+            full.syllables.joinToString("'") else buf
     }
 
     /** 词库异步加载完成后由 ImeService 调用，补一次刷新。 */
@@ -208,6 +224,7 @@ class ImeSession(
     /** 清空缓存、候选、页、高亮；不改变 composing。 */
     fun reset(): SessionState {
         buffer = ""
+        displayPinyin = ""
         cands = emptyList()
         page = 0
         highlight = 0
