@@ -35,6 +35,10 @@ import android.widget.TextView
  *  - 长按空格回调 onSwitchKeyboard → 系统输入法选择器（键盘切换）；
  *  - ⌫ 长按 400ms 后每 70ms 连删；回车文字由 ImeService 依 EditorInfo 注入。
  *
+ * 【阶段八 · 交互补全】空格键动态文案（中文编辑态有候选显示「选词」）、
+ * 回车/发送长按直接换行（对齐微信长按发送换行）；两者都只改文字/加回调，
+ * 不改布局高度，切页重建行时状态自动恢复。
+ *
  * 【阶段七 · 体验微调】行高 48→50dp、圆角 7→8dp、字母字号 19→20sp、
  * 功能键 15→16sp、底部留白加大，按键更舒展、误触更少；三页切换仍恒定 4 行。
  *
@@ -59,6 +63,8 @@ class MinimalKeyboardView @JvmOverloads constructor(
     var onModeChanged: ((Boolean) -> Unit)? = null
     /** 长按空格：切系统输入法（对齐微信长按空格/地球键）。 */
     var onSwitchKeyboard: (() -> Unit)? = null
+    /** 阶段八：长按回车/发送 → 直接换行（对齐微信长按发送换行）。 */
+    var onEnterLongPress: (() -> Unit)? = null
 
     companion object {
         private const val ROW1 = "qwertyuiop"
@@ -106,12 +112,15 @@ class MinimalKeyboardView @JvmOverloads constructor(
     private var shiftLocked = false
     private var page = Page.LETTERS
     private var enterLabel = "回车"
+    /** 阶段八：空格键动态文案（中文编辑态有候选时显示「选词」）。切页重建后仍保留。 */
+    private var spaceLabel = "空格"
 
     /** 字母键引用，用于 Shift 切换时刷新大小写。 */
     private val letterKeys = ArrayList<Pair<TextView, Char>>()
     private var shiftKey: TextView? = null
     private var modeKey: TextView? = null
     private var enterKey: TextView? = null
+    private var spaceKey: TextView? = null
 
     private val repeatHandler = Handler(Looper.getMainLooper())
     private var repeatRunnable: Runnable? = null
@@ -132,6 +141,15 @@ class MinimalKeyboardView @JvmOverloads constructor(
     fun setEnterLabel(label: String) {
         enterLabel = if (label.isEmpty()) "回车" else label
         enterKey?.text = enterLabel
+    }
+
+    /**
+     * 阶段八：空格键动态文案。中文编辑态且有候选 → 「选词」，其余「空格」。
+     * 只改文字不改布局，切页重建行时由 spaceLabel 自动恢复。
+     */
+    fun setSpaceLabel(label: String) {
+        spaceLabel = if (label.isEmpty()) "空格" else label
+        spaceKey?.text = spaceLabel
     }
 
     /** 外部（ImeService 装配/恢复状态）强制设定中英模式，不触发回调。 */
@@ -166,6 +184,7 @@ class MinimalKeyboardView @JvmOverloads constructor(
         shiftKey = null
         modeKey = null
         enterKey = null
+        spaceKey = null
         when (page) {
             Page.LETTERS -> buildLetterRows()
             Page.SYMBOLS -> buildSymbolRows()
@@ -305,14 +324,17 @@ class MinimalKeyboardView @JvmOverloads constructor(
             row.addView(sym)
             row.addView(modeKey())
 
-            val space = makeKey("空格", 4.5f, Face.LETTER, 17f)
+            val space = makeKey(spaceLabel, 4.5f, Face.LETTER, 17f)
             space.setOnClickListener { onSpace?.invoke() }
             space.isLongClickable = true
             space.setOnLongClickListener { onSwitchKeyboard?.invoke(); true }
+            spaceKey = space
             row.addView(space)
 
             val enter = makeKey(enterLabel, 2.5f, Face.ACCENT, 17f)
             enter.setOnClickListener { onEnter?.invoke() }
+            enter.isLongClickable = true
+            enter.setOnLongClickListener { onEnterLongPress?.invoke(); true }
             enterKey = enter
             row.addView(enter)
         }

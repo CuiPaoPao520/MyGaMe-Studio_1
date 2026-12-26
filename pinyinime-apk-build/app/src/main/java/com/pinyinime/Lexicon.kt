@@ -17,7 +17,11 @@ import kotlin.collections.LinkedHashMap
  * 【约束 3 · 加载时机】本类只负责解析与索引，不自己决定何时加载；
  * 由 ImeService 在首次 onStartInputView 用后台线程调用 load()，
  * 加载完成前走降级（无候选但不崩溃）。
- * 【约束 4】773 条规模下同步查表，扩展词库需异步化，见 PinyinSplitter 注释。
+ * 【约束 4 / 阶段八】8 万条规模下仍同步查表，但 matchPlan 设
+ * MAX_HITS_PER_PLAN 上限：前缀扫描到上限即停止、只排序这部分命中，
+ * 使单次查表成本有 O(log n + MAX_HITS_PER_PLAN) 上界，宽前缀
+ * （如单字母 "a"）不会把 UI 线程拖慢。真正接 10 万以上词库时
+ * 仍需把 split/lookup 移到后台，UI 线程只做 render。
  */
 
 /** 词条：与桌面 core.lexicon.Entry 一一对应。 */
@@ -50,6 +54,9 @@ class Lexicon(private val entries: List<Entry>) {
     }
 
     companion object {
+        /** 阶段八：单方案命中上限，给 8 万词库下 UI 线程同步查表设成本上界。 */
+        private const val MAX_HITS_PER_PLAN = 240
+
         /** 从 assets 读 '拼音 词 词频' 文本；忽略空行与 '#' 注释行。 */
         fun load(context: Context, assetPath: String = "lexicon.txt"): Lexicon {
             val entries = ArrayList<Entry>()
@@ -118,10 +125,11 @@ class Lexicon(private val entries: List<Entry>) {
                 continue
             }
             index[key]?.let { hits.addAll(it) }
+            if (hits.size >= MAX_HITS_PER_PLAN) break   // 阶段八：宽前缀成本上界
             k++
         }
         hits.sortWith(compareBy<Entry>({ -it.freq }, { it.word }))
-        return hits
+        return if (hits.size > MAX_HITS_PER_PLAN) hits.take(MAX_HITS_PER_PLAN) else hits
     }
 
     /** 等价 bisect_left：第一个 >= target 的下标。 */

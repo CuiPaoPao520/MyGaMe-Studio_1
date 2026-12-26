@@ -14,6 +14,10 @@ package com.pinyinime
  *
  * 【约束 3】词库由 lexiconProvider 提供；未加载完成时返回 null，
  * 候选为空但输入流程不崩溃（降级）。
+ *
+ * 【阶段八 · 用户词频】userFreqProvider / onWordSelected 两个可选注入：
+ * 选词后记录词频，下次相同拼音的候选做稳定提权（越用越准）。
+ * 空注入时与阶段七完全一致；不触碰切分器、词库文件与 ③ 合并规则。
  */
 
 /** 只读快照：候选栏唯一渲染依据（候选列表, 当前页, 高亮索引）。 */
@@ -32,7 +36,11 @@ data class FeedResult(val state: SessionState, val consumed: Boolean)
 class ImeSession(
     private val lexiconProvider: () -> Lexicon?,
     private val splitter: PinyinSplitter = PinyinSplitter,
-    private val onCommit: (String) -> Unit
+    private val onCommit: (String) -> Unit,
+    /** 阶段八：用户词频快照（越用越准），空 Map 时行为与阶段七完全一致。 */
+    private val userFreqProvider: () -> Map<String, Int> = { emptyMap() },
+    /** 阶段八：选词上屏后回调，供 UserLexicon 累加词频。 */
+    private val onWordSelected: (String) -> Unit = {}
 ) {
     /** 候选数，由设置界面热更新。 */
     var pageSize: Int = 5
@@ -151,10 +159,27 @@ class ImeSession(
             for (e in Composer.compose(lex, plans)) {
                 if (seen.add(e.word)) merged.add(e)
             }
-            cands = merged
+            cands = boostByUserFreq(merged, userFreqProvider())
         }
         page = 0
         highlight = 0
+    }
+
+    /**
+     * 阶段八：按用户选词次数稳定提权（越用越准）。
+     *
+     * 只做「同次数保持原有顺序」的稳定重排：索引作为最终 tiebreaker，
+     * 保证 ③ 合并规则里的方案优先 / 词频降序在未被用户选过的词之间
+     * 完全不被打乱；用户反复选的词才会跨方案提前。空快照时原样返回，
+     * 与阶段七逐字节同行为。这是会话层排序，不改 Lexicon.lookup。
+     */
+    private fun boostByUserFreq(merged: List<Entry>, freq: Map<String, Int>): List<Entry> {
+        if (freq.isEmpty() || merged.isEmpty()) return merged
+        if (merged.none { (freq[it.word] ?: 0) > 0 }) return merged
+        return merged.mapIndexed { index, entry -> index to entry }
+            .sortedWith(compareByDescending<Pair<Int, Entry>> { freq[it.second.word] ?: 0 }
+                .thenBy { it.first })
+            .map { it.second }
     }
 
     /**
@@ -198,7 +223,9 @@ class ImeSession(
         if (index in 0 until pageSize) {
             val pos = page * pageSize + index
             if (pos < cands.size) {
-                onCommit(cands[pos].word)
+                val chosen = cands[pos].word
+                onCommit(chosen)
+                onWordSelected(chosen)      // 阶段八：累加用户词频，下次同拼音提前
                 reset()
             }
         }

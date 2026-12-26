@@ -11,8 +11,8 @@ android {
         applicationId 'com.pinyinime'
         minSdk 26
         targetSdk 34
-        versionCode 2
-        versionName '1.0.1'
+        versionCode 3
+        versionName '1.0.2'
     }
 
     // 固定签名：keystore 随工程版本化，任何机器/云端 runner 构建出的 APK

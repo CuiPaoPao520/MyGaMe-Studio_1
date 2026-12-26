@@ -57,6 +57,11 @@ import android.widget.Toast
  * +「⌄」收起键盘；键盘行高/圆角/字号微调；词库 50773 条；
  * 版本按 tools/bump_version.py 每次 +0.0.1（1.0.9 → 1.1.0）。
  *
+ * 【阶段八 · v1.0.2 深度优化】词库 80773 条；UserLexicon 用户词频学习
+ * （选词累加、稳定提权，越用越准）；中英模式 SharedPreferences 持久化；
+ * 空格键动态「选词/空格」文案、回车长按换行；Lexicon 单方案命中上限
+ * 保证 8 万词库下 UI 线程查表成本有上界。核心算法与窗口高度约束不变。
+ *
  * 配置（候选数、字号）走 SharedPreferences，由 SettingsActivity 写入。
  * 【沙盒不可验证，需本地 Android Studio 验证】
  */
@@ -66,6 +71,7 @@ class ImeService : InputMethodService() {
         const val PREFS = "pinyinime_prefs"
         const val KEY_PAGE_SIZE = "page_size"
         const val KEY_FONT_SIZE = "font_size"
+        const val KEY_CHINESE_MODE = "chinese_mode"   // 阶段八：中英模式持久化
         private const val ASSET = "lexicon.txt"
     }
 
@@ -75,6 +81,8 @@ class ImeService : InputMethodService() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private lateinit var prefs: SharedPreferences
+    /** 阶段八：用户词频（越用越准），SharedPreferences 异步落盘。 */
+    private lateinit var userLex: UserLexicon
     private var candidateBar: CandidateBar? = null
     private var keyboard: MinimalKeyboardView? = null
     /** 阶段五：候选栏 + 键盘的共用根容器，二者处于同一个 InputView 窗口。 */
@@ -88,12 +96,16 @@ class ImeService : InputMethodService() {
     override fun onCreate() {
         super.onCreate()
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        userLex = UserLexicon(this)
+        chineseMode = prefs.getBoolean(KEY_CHINESE_MODE, true)  // 阶段八：记住上次中/英
         session = ImeSession(
             lexiconProvider = { if (lexiconLoaded) loadedLexicon else null },
             onCommit = { word ->
                 // 约束 1：commitText(word, 1) 替换 setComposingText 建立的 composing 区域
                 currentInputConnection?.commitText(word, 1)
-            }
+            },
+            userFreqProvider = { userLex.snapshot() },
+            onWordSelected = { word -> userLex.record(word) }
         )
         applyConfig()
     }
@@ -135,6 +147,7 @@ class ImeService : InputMethodService() {
                 onEnter = { this@ImeService.onEnter() }
                 onModeChanged = { cn -> this@ImeService.setChineseMode(cn) }
                 onSwitchKeyboard = { this@ImeService.onSwitchKeyboard() }
+                onEnterLongPress = { this@ImeService.onEnterLongPress() }
             }
         }
         if (inputRoot == null) {
@@ -294,6 +307,7 @@ class ImeService : InputMethodService() {
     /** 中/英切换：切英文时把未上屏拼音原样提交、隐藏候选；切中文恢复编辑态。 */
     private fun setChineseMode(cn: Boolean) {
         chineseMode = cn
+        prefs.edit().putBoolean(KEY_CHINESE_MODE, cn).apply()   // 阶段八：下次弹出保持
         // 阶段六：双向同步；键盘自己触发的回调已切过状态，跳过重建避免闪烁
         if (keyboard?.isChineseMode() != cn) keyboard?.setChineseMode(cn)
         if (!cn) {
@@ -313,6 +327,18 @@ class ImeService : InputMethodService() {
         commitRawBuffer()
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.showInputMethodPicker()
+    }
+
+    /**
+     * 阶段八：长按回车/发送键 → 直接换行（对齐微信长按发送换行）。
+     * 先原样提交未上屏拼音并清 composing，再送 "\n"，不触发 IME action。
+     */
+    private fun onEnterLongPress() {
+        commitRawBuffer()
+        session.cancel()
+        currentInputConnection?.setComposingText("", 1)
+        currentInputConnection?.commitText("\n", 1)
+        if (chineseMode) applyComposingAndRender(session.activate())
     }
 
     /** 无候选时把拼音原样上屏并清空缓存（保持编辑态/候选栏常驻）。 */
@@ -379,6 +405,11 @@ class ImeService : InputMethodService() {
         if (chineseMode) currentInputConnection?.setComposingText(state.buffer, 1)
         candidateBar?.setChineseMode(chineseMode)
         candidateBar?.render(state)
+        // 阶段八：空格键随编辑态变文案（有候选时提示「选词」），只改文字不改布局
+        keyboard?.setSpaceLabel(
+            if (chineseMode && state.buffer.isNotEmpty() && state.candidates.isNotEmpty())
+                "选词" else "空格"
+        )
     }
 
     /** 从 SharedPreferences 热更新候选数与字号（设置界面保存后生效）。 */
