@@ -62,6 +62,11 @@ import android.widget.Toast
  * 空格键动态「选词/空格」文案、回车长按换行；Lexicon 单方案命中上限
  * 保证 8 万词库下 UI 线程查表成本有上界。核心算法与窗口高度约束不变。
  *
+ * 【阶段九 · v1.0.3 截图复刻】词库 120773 条；候选栏拆成 20dp 拼音行 +
+ * 36dp 横滑候选行（首项微信绿高亮、∨ 展开全量候选、「词」键同义），
+ * 键盘功能行复刻 123 / 😀 / ，/ 空格(麦克风) / 中英 / 确定，
+ * 中文态键面大写 + 「词」键、英文态保留 ⇧ Shift。总高仍恒定 56dp + 4 行。
+ *
  * 配置（候选数、字号）走 SharedPreferences，由 SettingsActivity 写入。
  * 【沙盒不可验证，需本地 Android Studio 验证】
  */
@@ -124,7 +129,11 @@ class ImeService : InputMethodService() {
         if (candidateBar == null) {
             candidateBar = CandidateBar(this).apply {
                 onCandidateClick = { index ->
-                    applyComposingAndRender(session.select(index))
+                    // 阶段九：∨ 展开态用全量下标，正常态用页内下标
+                    applyComposingAndRender(
+                        if (candidateBar?.isExpanded() == true) session.selectGlobal(index)
+                        else session.select(index)
+                    )
                 }
                 onPageClick = { next ->
                     applyComposingAndRender(if (next) session.nextPage() else session.prevPage())
@@ -132,6 +141,7 @@ class ImeService : InputMethodService() {
                 onClear = {
                     applyComposingAndRender(session.reset())
                 }
+                onExpand = { this@ImeService.onExpandCandidates() }
                 onHide = { this@ImeService.requestHideSelf(0) }
                 render(session.state())       // 创建即渲染，避免空白栏
             }
@@ -148,12 +158,14 @@ class ImeService : InputMethodService() {
                 onModeChanged = { cn -> this@ImeService.setChineseMode(cn) }
                 onSwitchKeyboard = { this@ImeService.onSwitchKeyboard() }
                 onEnterLongPress = { this@ImeService.onEnterLongPress() }
+                onWordKey = { this@ImeService.onExpandCandidates() }
             }
         }
         if (inputRoot == null) {
-            // 高度恒定：候选栏 44dp + 键盘 WRAP_CONTENT（4 行 × 48dp + padding）。
-            // 不随「有无候选」变化，应用窗口只被压缩一次，输入框不会被二次挤没。
-            val barHeight = (44 * resources.displayMetrics.density + 0.5f).toInt()
+            // 阶段九：高度恒定 候选栏 56dp（拼音行 20 + 候选行 36）+ 键盘
+            // WRAP_CONTENT（4 行 × 50dp + padding）。不随「有无候选 / 展开态」变化，
+            // 应用窗口只被压缩一次，输入框不会被二次挤没。
+            val barHeight = (56 * resources.displayMetrics.density + 0.5f).toInt()
             inputRoot = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setBackgroundColor(Color.parseColor("#D1D5DB"))
@@ -330,6 +342,15 @@ class ImeService : InputMethodService() {
     }
 
     /**
+     * 阶段九：∨ / 中文态「词」键 → 展开或收起全量候选。
+     * 只替换候选行内容（仍单行横滑），不改 IME 窗口高度，输入框不跳动。
+     */
+    private fun onExpandCandidates() {
+        candidateBar?.setExpanded(candidateBar?.isExpanded() != true)
+        candidateBar?.render(session.state())
+    }
+
+    /**
      * 阶段八：长按回车/发送键 → 直接换行（对齐微信长按发送换行）。
      * 先原样提交未上屏拼音并清 composing，再送 "\n"，不触发 IME action。
      */
@@ -359,8 +380,8 @@ class ImeService : InputMethodService() {
             EditorInfo.IME_ACTION_SEARCH -> "搜索"
             EditorInfo.IME_ACTION_GO -> "前往"
             EditorInfo.IME_ACTION_NEXT -> "下一步"
-            EditorInfo.IME_ACTION_DONE -> "完成"
-            else -> "回车"
+            EditorInfo.IME_ACTION_DONE -> "确定"
+            else -> "确定"   // 阶段九：复刻截图右下角「确定」
         }
     }
 

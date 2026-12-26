@@ -28,7 +28,8 @@ data class SessionState(
     val page: Int,                  // 0-based，显示层 +1
     val pageCount: Int,             // 总页数，无候选为 0
     val highlight: Int,             // 页内 0-based
-    val displayPinyin: String = ""  // 阶段七：分音节显示串（ni'hao'ya），候选栏易读性
+    val displayPinyin: String = "", // 阶段七：分音节显示串（ni'hao'ya），候选栏易读性
+    val allCandidates: List<String> = emptyList()  // 阶段九：∨ 展开态的全量候选
 )
 
 data class FeedResult(val state: SessionState, val consumed: Boolean)
@@ -128,7 +129,8 @@ class ImeSession(
         val words = if (start < cands.size)
             cands.subList(start, minOf(start + pageSize, cands.size)).map { it.word }
         else emptyList()
-        return SessionState(buffer, composing, words, page, count, highlight, displayPinyin)
+        return SessionState(buffer, composing, words, page, count, highlight,
+            displayPinyin, cands.map { it.word })
     }
 
     val pageCount: Int
@@ -228,6 +230,20 @@ class ImeSession(
                 onWordSelected(chosen)      // 阶段八：累加用户词频，下次同拼音提前
                 reset()
             }
+        }
+        return state()
+    }
+
+    /**
+     * 阶段九：∨ 展开态按全量列表下标选词（不受分页限制）。
+     * 与 select 共用 onCommit / onWordSelected / reset 路径，越用越准照常生效。
+     */
+    fun selectGlobal(pos: Int): SessionState {
+        if (pos in 0 until cands.size) {
+            val chosen = cands[pos].word
+            onCommit(chosen)
+            onWordSelected(chosen)
+            reset()
         }
         return state()
     }

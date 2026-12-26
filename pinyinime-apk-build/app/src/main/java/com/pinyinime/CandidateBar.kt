@@ -15,35 +15,34 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * CandidateBar.kt — 候选栏薄壳（阶段七 · 用户体验优先重做）。
+ * CandidateBar.kt — 候选栏薄壳（阶段九 · 按真机截图复刻界面）。
  *
  * 【阶段五 · 与键盘同窗口】本 View 由 ImeService 挂进 onCreateInputView()
  * 返回的垂直 LinearLayout 根容器顶部；系统候选栏通道
  * (onCreateCandidatesView) 返回 null 已关闭。候选栏与键盘同属一个 IME
  * 窗口，总高度恒定，应用输入框不会被二次 resize 遮挡。
  *
- * 关键约束：**高度恒定 44dp 且常驻 VISIBLE**，无候选 / 英文模式只换文案，
+ * 关键约束：**高度恒定 56dp 且常驻 VISIBLE**，无候选 / 英文模式只换文案，
  * 绝不 GONE 或改 LayoutParams，否则 IME 窗口高度变化会让输入框跳动。
  *
- * 【阶段七 · 体验优化】
- *  - 候选区放进 HorizontalScrollView：候选多时可横向滑动（对齐微信），
- *    不再被固定 1-9 个格子挤成小字；候选项有最小宽度与左右内边距，
- *    点按区域更大，按下有 StateListDrawable 变深反馈；
- *  - 候选项之间 1dp 竖分隔线，首项蓝底白字圆角高亮；
- *  - 左侧显示分音节拼音（ni'hao'ya，来自 SessionState.displayPinyin），
- *    点击即清空，比连续字母更易读；空态显示「拼音 / 英文」模式提示；
- *  - 右侧「< 1/7 >」翻页 +「✕」清空 +「⌄」收起键盘（requestHideSelf）；
- *  - 字号/候选数仍由 SharedPreferences 经 applyConfig 热更新。
+ * 【阶段九 · 截图复刻】两行结构，总高 56dp 恒定：
+ *  - 上段 20dp 拼音行：左侧显示分音节拼音（shi'y'ti'yan'd'g，来自
+ *    SessionState.displayPinyin），点击即清空；右侧 "< 1/7 >" 翻页、
+ *    「✕」清空、「∨」展开全部候选、「⌄」收起键盘；
+ *  - 下段 36dp 候选行：HorizontalScrollView 横滑候选（对齐微信），
+ *    候选项最小宽 54dp、1dp 竖分隔线、按下 StateListDrawable 变深；
+ *    首项**微信绿粗体 + 浅绿圆角底**高亮（复刻截图「使用体验度高」），
+ *    展开态改渲染 state.allCandidates（仍单行横滑，窗口高度不变）。
  *
- * 只渲染 SessionState 的 (候选列表, 当前页, 高亮索引)，不算候选；
- * 点击回调交给 ImeSession 处理，与桌面 ui/candidate_window.py 同构。
+ * 只渲染 SessionState 快照，不算候选；点击回调交给 ImeSession 处理。
+ * 字号/候选数仍由 SharedPreferences 经 applyConfig 热更新。
  */
 class CandidateBar @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
 ) : LinearLayout(context, attrs) {
 
-    /** 点击第 index 个候选（页内 0-based）。 */
+    /** 点击第 index 个候选（页内 0-based；展开态为全量列表下标）。 */
     var onCandidateClick: ((Int) -> Unit)? = null
     /** 翻页：true=下一页，false=上一页。 */
     var onPageClick: ((Boolean) -> Unit)? = null
@@ -51,8 +50,10 @@ class CandidateBar @JvmOverloads constructor(
     var onClear: (() -> Unit)? = null
     /** 收起键盘（ImeService.requestHideSelf）。 */
     var onHide: (() -> Unit)? = null
+    /** ∨ 展开/收起全部候选，由 ImeService 切换后重新 render。 */
+    var onExpand: (() -> Unit)? = null
 
-    private val bufferLabel = TextView(context)
+    private val pinyinLabel = TextView(context)
     private val candidateRow = LinearLayout(context)
     private val candidateLabels = ArrayList<TextView>()
     private val dividers = ArrayList<View>()
@@ -60,45 +61,67 @@ class CandidateBar @JvmOverloads constructor(
     private lateinit var pageLabel: TextView
     private lateinit var nextButton: TextView
     private lateinit var clearButton: TextView
+    private lateinit var expandButton: TextView
     private lateinit var hideButton: TextView
-    private var fontSize = 16f
+    private var fontSize = 17f
     private var pageSize = 5
     private var chineseMode = true
+    /** 展开态：渲染全量候选而非当前页；只换内容不换高度。 */
+    private var expanded = false
 
     companion object {
-        private const val COLOR_BG = "#F7F8FA"
+        /** 截图复刻：首项微信绿粗体 + 浅绿圆角底，而非蓝底白字。 */
+        private const val COLOR_FIRST = "#07C160"
+        private const val COLOR_FIRST_BG = "#E8F8EF"
+        private const val COLOR_FIRST_PRESSED = "#CDEEDD"
+        private const val COLOR_BG = "#F2F3F5"
         private const val COLOR_TEXT = "#1C1C1E"
         private const val COLOR_HINT = "#8A8F98"
         private const val COLOR_ACCENT = "#007AFF"
-        private const val COLOR_ACCENT_PRESSED = "#0057C2"
         private const val COLOR_PRESSED = "#E8EAF0"
         private const val COLOR_DIVIDER = "#E3E6EB"
+        private const val BAR_HEIGHT_DP = 56
+        private const val PINYIN_ROW_DP = 20
+        private const val CANDIDATE_ROW_DP = 36
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
 
     init {
-        orientation = HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
+        orientation = VERTICAL
         visibility = VISIBLE
-        minimumHeight = dp(44)                 // 防止父容器把候选栏压成 0 高
+        minimumHeight = dp(BAR_HEIGHT_DP)          // 防止父容器把候选栏压成 0 高
         setBackgroundColor(Color.parseColor(COLOR_BG))
         setPadding(dp(6), 0, dp(4), 0)
 
-        // 左侧：分音节拼音 / 空态模式提示，点击清空
-        bufferLabel.apply {
-            textSize = 12f
-            setTextColor(Color.parseColor(COLOR_HINT))
+        // ---------- 上段：拼音行（复刻截图 shi'y'ti'yan'd'g 独占一行） ----------
+        val pinyinRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        pinyinLabel.apply {
+            textSize = 13f
+            setTextColor(Color.parseColor(COLOR_TEXT))
             gravity = Gravity.CENTER_VERTICAL
             isSingleLine = true
             isClickable = true
             isFocusable = false
             ellipsize = TextUtils.TruncateAt.END
-            setOnClickListener { onClear?.invoke() }
+            setOnClickListener { onClear?.invoke() }   // 点拼音串即清空
         }
-        addView(bufferLabel, LayoutParams(dp(68), LayoutParams.MATCH_PARENT))
+        pinyinRow.addView(pinyinLabel, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        prevButton = control("<", COLOR_ACCENT, 15f)
+        pageLabel = control("", COLOR_HINT, 11f)
+        nextButton = control(">", COLOR_ACCENT, 15f)
+        clearButton = control("✕", COLOR_HINT, 14f)
+        expandButton = control("∨", COLOR_HINT, 16f)
+        hideButton = control("⌄", COLOR_HINT, 18f)
+        for (v in listOf(prevButton, pageLabel, nextButton, clearButton, expandButton, hideButton)) {
+            pinyinRow.addView(v, LayoutParams(dp(24), LayoutParams.MATCH_PARENT))
+        }
+        addView(pinyinRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(PINYIN_ROW_DP)))
 
-        // 中间：可横向滑动的候选区
+        // ---------- 下段：横滑候选行（复刻截图首项绿色高亮） ----------
         candidateRow.apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -110,25 +133,13 @@ class CandidateBar @JvmOverloads constructor(
             addView(candidateRow, LayoutParams(
                 LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         }
-        addView(scroller, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
-
-        // 右侧控制区
-        prevButton = control("<", COLOR_ACCENT, 15f)
-        pageLabel = control("", COLOR_HINT, 11f)
-        nextButton = control(">", COLOR_ACCENT, 15f)
-        clearButton = control("✕", COLOR_HINT, 14f)
-        hideButton = control("⌄", COLOR_HINT, 18f)
-        addView(prevButton, LayoutParams(dp(24), LayoutParams.MATCH_PARENT))
-        addView(pageLabel, LayoutParams(dp(30), LayoutParams.MATCH_PARENT))
-        addView(nextButton, LayoutParams(dp(24), LayoutParams.MATCH_PARENT))
-        addView(clearButton, LayoutParams(dp(24), LayoutParams.MATCH_PARENT))
-        addView(hideButton, LayoutParams(dp(24), LayoutParams.MATCH_PARENT))
-
+        addView(scroller, LayoutParams(LayoutParams.MATCH_PARENT, dp(CANDIDATE_ROW_DP)))
         buildCandidateViews(pageSize)
 
         prevButton.setOnClickListener { onPageClick?.invoke(false) }
         nextButton.setOnClickListener { onPageClick?.invoke(true) }
         clearButton.setOnClickListener { onClear?.invoke() }
+        expandButton.setOnClickListener { onExpand?.invoke() }
         hideButton.setOnClickListener { onHide?.invoke() }
     }
 
@@ -146,13 +157,13 @@ class CandidateBar @JvmOverloads constructor(
     }
 
     /** 候选项 / 控件按压反馈：按下变深，保持圆角。 */
-    private fun pressedBackground(highlight: Boolean): StateListDrawable {
+    private fun pressedBackground(first: Boolean): StateListDrawable {
         fun gd(color: String) = GradientDrawable().apply {
             setColor(Color.parseColor(color))
             cornerRadius = dp(6).toFloat()
         }
-        val normal = if (highlight) COLOR_ACCENT else "#00000000"
-        val pressed = if (highlight) COLOR_ACCENT_PRESSED else COLOR_PRESSED
+        val normal = if (first) COLOR_FIRST_BG else "#00000000"
+        val pressed = if (first) COLOR_FIRST_PRESSED else COLOR_PRESSED
         return StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_pressed), gd(pressed))
             addState(intArrayOf(), gd(normal))
@@ -166,8 +177,7 @@ class CandidateBar @JvmOverloads constructor(
         candidateRow.removeAllViews()
         candidateLabels.clear()
         dividers.clear()
-        buildCandidateViews(this.pageSize)
-        bufferLabel.textSize = (this.fontSize - 4f).coerceAtLeast(10f)
+        buildCandidateViews(maxOf(this.pageSize, 20))  // 展开态可横滑查看 20 个候选
         pageLabel.textSize = (this.fontSize - 5f).coerceAtLeast(10f)
     }
 
@@ -192,7 +202,7 @@ class CandidateBar @JvmOverloads constructor(
                 }
                 dividers.add(line)
                 candidateRow.addView(line, LayoutParams(dp(1), dp(20)).apply {
-                    setMargins(0, dp(12), 0, dp(12))
+                    setMargins(0, dp(8), 0, dp(8))
                 })
             }
         }
@@ -201,34 +211,45 @@ class CandidateBar @JvmOverloads constructor(
     /** 中/英模式切换：只影响空态提示文案，不改高度/可见性。 */
     fun setChineseMode(cn: Boolean) {
         chineseMode = cn
-        val current = bufferLabel.text.toString()
+        val current = pinyinLabel.text.toString()
         if (current.isEmpty() || current == "拼音" || current == "英文") {
-            bufferLabel.text = if (cn) "拼音" else "英文"
+            pinyinLabel.text = if (cn) "拼音" else "英文"
         }
     }
 
+    /** ∨ 展开/收起全部候选；只换渲染内容，窗口高度不变。 */
+    fun setExpanded(value: Boolean) {
+        expanded = value
+        expandButton.text = if (expanded) "∧" else "∨"
+    }
+
+    fun isExpanded(): Boolean = expanded
+
     /**
-     * 只渲染状态机快照：编号候选 + 首项/高亮 + "< 1/12 >" 分页 + 分音节拼音。
-     * 高度与 visibility 恒定：无输入时左侧显示「拼音 / 英文」提示，候选位留空，
-     * 保证 IME 窗口总高度不随输入状态波动。
+     * 只渲染状态机快照：拼音行显示分音节串，候选行显示当前页（或展开态全量）
+     * 候选 + 首项绿色高亮 + "< 1/12 >" 分页。
+     * 高度与 visibility 恒定：无输入时拼音行显示「拼音 / 英文」提示，候选位留空。
      */
     fun render(state: SessionState) {
-        bufferLabel.text = when {
+        pinyinLabel.text = when {
             state.buffer.isEmpty() -> if (chineseMode) "拼音" else "英文"
             state.displayPinyin.isNotEmpty() -> state.displayPinyin
             else -> state.buffer
         }
+        val words = if (expanded) state.allCandidates else state.candidates
+        val base = if (expanded) 0 else state.page * pageSize
         for (i in candidateLabels.indices) {
             val v = candidateLabels[i]
             val divider = dividers.getOrNull(i)
-            if (i < state.candidates.size) {
-                v.text = "${i + 1}.${state.candidates[i]}"
-                val hot = i == state.highlight
+            if (i < words.size) {
+                val no = base + i + 1
+                v.text = if (expanded) words[i] else "$no.${words[i]}"
+                val hot = i == 0 || (!expanded && i == state.highlight)
                 v.background = pressedBackground(hot)
-                v.setTextColor(if (hot) Color.WHITE else Color.parseColor(COLOR_TEXT))
+                v.setTextColor(Color.parseColor(if (hot) COLOR_FIRST else COLOR_TEXT))
                 v.setTypeface(null, if (hot) Typeface.BOLD else Typeface.NORMAL)
                 v.visibility = VISIBLE
-                divider?.visibility = if (i < state.candidates.size - 1) VISIBLE else GONE
+                divider?.visibility = if (i < words.size - 1) VISIBLE else GONE
             } else {
                 v.text = ""
                 v.visibility = GONE
@@ -236,7 +257,7 @@ class CandidateBar @JvmOverloads constructor(
             }
         }
         // 显示层 +1，state.page 是 0-based
-        pageLabel.text = if (state.pageCount > 0) "${state.page + 1}/${state.pageCount}" else ""
+        pageLabel.text = if (state.pageCount > 0 && !expanded) "${state.page + 1}/${state.pageCount}" else ""
         val paged = state.pageCount > 1
         prevButton.isEnabled = paged
         nextButton.isEnabled = paged
