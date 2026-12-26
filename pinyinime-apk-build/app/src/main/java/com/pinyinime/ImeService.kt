@@ -19,20 +19,28 @@ import android.widget.Toast
  *  - ESC / 取消时 buffer 为空，setComposingText("", 1) 清掉下划线拼音。
  *  不用「只 commitText 不 setComposingText」的哑巴方案。
  *
- * 【约束 2 · 候选栏与键盘分离】onCreateCandidatesView 返回缓存的 CandidateBar
- * （横排 1-9 + 翻页），onCreateInputView 返回缓存的 MinimalKeyboardView；
- * Android 把候选栏渲染在键盘上方，绝不把候选栏塞进键盘布局。
- * 两个 onCreate*View 都缓存复用，系统多次调用不重建。
+ * 【约束 2 · 候选栏与键盘分离】onCreateCandidatesView 返回缓存的 CandidateBar，
+ * onCreateInputView 返回缓存的 MinimalKeyboardView；Android 把候选栏渲染在键盘上方，
+ * 绝不把候选栏塞进键盘布局。两个 onCreate*View 都缓存复用，系统多次调用不重建。
  *
- * 【约束 3 · 词库加载时机】选「后台 Thread + @Volatile 标志位懒加载」：
- * 首次 onStartInputView 触发 ensureLexiconLoaded()，不在 onCreate 同步加载
- * （避免拖慢首次弹出）；773 条一次性读入内存 HashMap 完全没问题。
- * 加载完成前 lexiconProvider 返回 null，输入走降级（无候选但不崩溃）；
- * 加载完成后主线程回调 session.refresh() 补一次刷新。
+ * 【阶段四修复 · 候选栏不显示】
+ *  1) 重写 onEvaluateFullscreenMode() 返回 false：禁止 extract 全屏模式，
+ *     否则部分 App/横屏/定制 ROM 下候选栏根本不会被挂到键盘上方；
+ *  2) applyComposingAndRender 先 setCandidatesViewShown(chineseMode && composing)
+ *     再 render；编辑态期间候选栏常驻，不因某次无候选而消失（显示拼音 buffer）；
+ *  3) onCreateCandidatesView 创建后立刻 render(session.state())，避免 framework
+ *     延迟创建候选 View 时出现空白栏；
+ *  4) 词库后台加载完成回调 session.refresh() 走同一个 applyComposingAndRender，
+ *     自然触发「重新查候选 + 重新 show」，闭环补齐首次快速输入。
  *
- * 【约束 4 · 不阻塞 UI 线程】当前 773 条词库下切分 + 前缀匹配为微秒级，
- * handleKey 中同步执行；不留模糊地带：将来接 10 万词库时必须把
- * PinyinSplitter.split() / Lexicon.lookup() 移到后台，UI 线程只做 render。
+ * 【约束 3 · 词库加载时机】后台 Thread + @Volatile 标志位懒加载，首次
+ * onStartInputView 触发；加载完成前降级为无候选但不崩溃，完成后主线程补刷新。
+ * 【约束 4 · 不阻塞 UI 线程】773 条规模下 handleKey 同步切分/查表（微秒级）；
+ * 注释明确「扩展 10 万词库时必须把 split/lookup 移到后台，UI 线程只做 render」。
+ *
+ * 【阶段四交互】中/英模式、Shift 大小写、?123 符号页、长按连删、
+ * 依 EditorInfo.imeOptions 的回车/发送/搜索文字、候选点击/翻页/清空，
+ * 全部在本类装配；ImeSession/PinyinSplitter/Lexicon 核心算法零改动。
  *
  * 配置（候选数、字号）走 SharedPreferences，由 SettingsActivity 写入。
  * 【沙盒不可验证，需本地 Android Studio 验证】
@@ -56,6 +64,10 @@ class ImeService : InputMethodService() {
     private var keyboard: MinimalKeyboardView? = null
     private lateinit var session: ImeSession
 
+    /** 中文拼音模式（true）/ 英文直出模式（false），与键盘上的「中/英」键同步。 */
+    private var chineseMode = true
+    private var editorInfo: EditorInfo? = null
+
     override fun onCreate() {
         super.onCreate()
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -69,17 +81,30 @@ class ImeService : InputMethodService() {
         applyConfig()
     }
 
-    /** 约束 2：缓存复用键盘 View。 */
+    /**
+     * 阶段四修复点 1：禁止 extract 全屏模式。
+     * 全屏模式下 framework 走 ExtractEditText 通道，候选栏不会显示在键盘上方。
+     */
+    override fun onEvaluateFullscreenMode(): Boolean = false
+
+    /** 约束 2：缓存复用键盘 View，装配全部交互回调。 */
     override fun onCreateInputView(): View {
         if (keyboard == null) {
             keyboard = MinimalKeyboardView(this).apply {
-                onKey = { key -> handleKey(key) }
+                setEnterLabel(this@ImeService.editorActionLabel(editorInfo))
+                this.setChineseMode(this@ImeService.chineseMode)
+                onLetter = { ch -> this@ImeService.onLetter(ch) }
+                onText = { text -> this@ImeService.onText(text) }
+                onSpace = { this@ImeService.onSpace() }
+                onBackspace = { this@ImeService.onBackspace() }
+                onEnter = { this@ImeService.onEnter() }
+                onModeChanged = { cn -> this@ImeService.setChineseMode(cn) }
             }
         }
         return keyboard!!
     }
 
-    /** 约束 2：缓存复用候选栏 View，与键盘分离返回。 */
+    /** 约束 2：缓存复用候选栏 View，与键盘分离返回；创建后立即渲染当前状态。 */
     override fun onCreateCandidatesView(): View {
         if (candidateBar == null) {
             candidateBar = CandidateBar(this).apply {
@@ -89,6 +114,10 @@ class ImeService : InputMethodService() {
                 onPageClick = { next ->
                     applyComposingAndRender(if (next) session.nextPage() else session.prevPage())
                 }
+                onClear = {
+                    applyComposingAndRender(session.reset())
+                }
+                render(session.state())       // 阶段四修复点 3：避免延迟创建出现空白栏
             }
             applyConfig()
         }
@@ -97,25 +126,29 @@ class ImeService : InputMethodService() {
 
     override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
         super.onStartInput(info, restarting)
-        // 某些 ROM 收起再弹出键盘时只回调 onStartInput 而不重发 onStartInputView，
-        // 这里也激活编辑态，避免字母被当成非编辑态直接透传上屏。
+        editorInfo = info
         ensureLexiconLoaded()
-        session.activate()
+        keyboard?.setEnterLabel(editorActionLabel(info))
+        // 某些 ROM 收起再弹出键盘时只回调 onStartInput 而不重发 onStartInputView，
+        // 这里维持编辑态，避免字母被当成非编辑态直接透传上屏。
+        if (chineseMode) session.activate() else session.cancel()
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        editorInfo = info ?: editorInfo
         applyConfig()
         ensureLexiconLoaded()                 // 约束 3：懒加载，非 onCreate
-        session.activate()
+        keyboard?.setEnterLabel(editorActionLabel(editorInfo))
+        if (chineseMode) session.activate() else session.cancel()
         applyComposingAndRender(session.state())
     }
 
     override fun onWindowShown() {
         super.onWindowShown()
-        // 键盘窗口可见期间恒定维持中文编辑态：防止 framework 复用 InputView 后
-        // composing=false 导致拼音字母串裸奔进输入框（如 "jixuyouhua"）。
-        session.activate()
+        // 键盘窗口可见期间维持中文编辑态：防止 framework 复用 InputView 后
+        // composing=false 导致拼音字母串裸奔进输入框。
+        if (chineseMode) session.activate()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -145,24 +178,119 @@ class ImeService : InputMethodService() {
                 if (lex == null) {
                     Toast.makeText(this, "assets/lexicon.txt 读取失败，候选不可用", Toast.LENGTH_SHORT).show()
                 }
+                // 阶段四修复点 4：加载完成走统一渲染路径 → 重新查候选 + 重新 show
                 applyComposingAndRender(session.refresh())
             }
         }, "lexicon-loader").start()
     }
 
+    // ---------- 阶段四：键盘交互 ----------
+
+    /** 字母键：中文模式转小写入拼音引擎；英文模式按 Shift 结果直接上屏。 */
+    private fun onLetter(ch: String) {
+        if (!chineseMode) {
+            currentInputConnection?.commitText(ch, 1)
+            return
+        }
+        handleKey(ch.lowercase())
+    }
+
+    /** 符号/数字/长按扩展字符：先把未上屏的拼音原样提交，再送符号。 */
+    private fun onText(text: String) {
+        if (chineseMode && session.state().buffer.isNotEmpty()) commitRawBuffer()
+        currentInputConnection?.commitText(text, 1)
+    }
+
+    /** 空格：编辑态且有候选选高亮（默认首项），无候选原样拼音上屏；否则打空格。 */
+    private fun onSpace() {
+        val state = session.state()
+        if (chineseMode && state.buffer.isNotEmpty()) {
+            if (state.candidates.isNotEmpty()) {
+                applyComposingAndRender(session.select(state.highlight))
+            } else {
+                commitRawBuffer()
+                currentInputConnection?.commitText(" ", 1)
+            }
+        } else {
+            currentInputConnection?.commitText(" ", 1)
+        }
+    }
+
+    /** 退格：编辑态删拼音缓存；否则删输入框内容。长按由键盘重复调用实现连删。 */
+    private fun onBackspace() {
+        val ic = currentInputConnection ?: return
+        if (chineseMode && session.state().buffer.isNotEmpty()) {
+            applyComposingAndRender(session.backspace())
+        } else {
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
+        }
+    }
+
+    /**
+     * 回车：编辑态且有拼音 → 有候选上屏高亮/首候选，无候选原样拼音上屏；
+     * 空拼音 → 执行 IME action（发送/搜索/完成），无 action 时由框架兜底换行。
+     */
+    private fun onEnter() {
+        val state = session.state()
+        if (chineseMode && state.buffer.isNotEmpty()) {
+            if (state.candidates.isNotEmpty()) {
+                applyComposingAndRender(session.select(state.highlight))
+            } else {
+                commitRawBuffer()
+            }
+            return
+        }
+        session.cancel()
+        currentInputConnection?.setComposingText("", 1)
+        // sendDefaultEditorAction 是 InputMethodService 的方法（非 InputConnection）：
+        // fromEnterKey=true 时若无 editor action，框架会发送 KEYCODE_ENTER 兜底换行。
+        sendDefaultEditorAction(true)
+        if (chineseMode) applyComposingAndRender(session.activate())
+    }
+
+    /** 中/英切换：切英文时把未上屏拼音原样提交、隐藏候选栏；切中文恢复编辑态。 */
+    private fun setChineseMode(cn: Boolean) {
+        chineseMode = cn
+        if (!cn) {
+            commitRawBuffer()
+            session.cancel()
+        } else {
+            session.activate()
+        }
+        applyComposingAndRender(session.state())
+    }
+
+    /** 无候选时把拼音原样上屏并清空缓存（保持编辑态/候选栏常驻）。 */
+    private fun commitRawBuffer() {
+        val buf = session.state().buffer
+        if (buf.isNotEmpty()) {
+            currentInputConnection?.commitText(buf, 1)
+            applyComposingAndRender(session.reset())
+        }
+    }
+
+    /** 依 EditorInfo.imeOptions 决定回车键文字。 */
+    private fun editorActionLabel(info: EditorInfo?): String {
+        val action = info?.imeOptions?.and(EditorInfo.IME_MASK_ACTION)
+            ?: EditorInfo.IME_ACTION_NONE
+        return when (action) {
+            EditorInfo.IME_ACTION_SEND -> "发送"
+            EditorInfo.IME_ACTION_SEARCH -> "搜索"
+            EditorInfo.IME_ACTION_GO -> "前往"
+            EditorInfo.IME_ACTION_NEXT -> "下一步"
+            EditorInfo.IME_ACTION_DONE -> "完成"
+            else -> "回车"
+        }
+    }
+
     /** 约束 4：同步查表的明确选择，扩展词库时的异步化要求见类注释。 */
     private fun handleKey(key: String) {
         if (key == ImeSession.KEY_ENTER) {
-            session.cancel()
-            currentInputConnection?.setComposingText("", 1)
-            // sendDefaultEditorAction 是 InputMethodService 的方法（非 InputConnection）：
-            // 有 editor action 就执行，没有则由框架发送回车键事件。
-            sendDefaultEditorAction(true)
-            setCandidatesViewShown(false)
-            session.activate()
+            onEnter()
             return
         }
-        // feed 前的最后一道兜底：键盘可见时必须是编辑态，否则字母会走
+        // feed 前的最后一道兜底：中文模式键盘可见时必须是编辑态，否则字母会走
         // consumed=false 透传，拼音串直接进输入框而候选栏不出现。
         if (!session.state().composing) session.activate()
         val result = session.feed(key)
@@ -173,7 +301,7 @@ class ImeService : InputMethodService() {
         if (!result.state.composing) applyComposingAndRender(session.activate())
     }
 
-    /** 非编辑态 / 未知符号键透传：把逻辑键名还原成真实输入送到焦点输入框。 */
+    /** 编辑态未知符号键的透传：把逻辑键名还原成真实输入送到焦点输入框。 */
     private fun passthrough(key: String) {
         val ic = currentInputConnection ?: return
         when (key) {
@@ -188,15 +316,14 @@ class ImeService : InputMethodService() {
     }
 
     /**
-     * 约束 1 实现：每次 feed 后 setComposingText(buffer, 1) 显示带下划线的拼音；
-     * 选词上屏已在 session.onCommit 里 commitText(word, 1) 完成；
-     * ESC/取消后 buffer 为空，等价于 setComposingText("", 1) 清掉。
-     * 同时把只读快照交给候选栏薄壳渲染。
+     * 约束 1 + 阶段四修复点 2/4：
+     * 每次状态变化都刷新 composing 文本、先 show 候选栏再 render，
+     * 中文编辑态期间候选栏常驻（显示拼音 buffer），英文模式隐藏。
      */
     private fun applyComposingAndRender(state: SessionState) {
-        currentInputConnection?.setComposingText(state.buffer, 1)
+        if (chineseMode) currentInputConnection?.setComposingText(state.buffer, 1)
+        setCandidatesViewShown(chineseMode && state.composing)
         candidateBar?.render(state)
-        setCandidatesViewShown(state.composing && state.candidates.isNotEmpty())
     }
 
     /** 从 SharedPreferences 热更新候选数与字号（设置界面保存后生效）。 */
@@ -206,5 +333,6 @@ class ImeService : InputMethodService() {
         val fontSize = prefs.getFloat(KEY_FONT_SIZE, 14f).coerceIn(8f, 48f)
         session.pageSize = pageSize
         candidateBar?.applyConfig(pageSize, fontSize)
+        candidateBar?.render(session.state())
     }
 }
