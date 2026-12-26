@@ -1,12 +1,14 @@
 package com.pinyinime
 
 import android.content.SharedPreferences
+import android.graphics.Color
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.widget.LinearLayout
 import android.widget.Toast
 
 /**
@@ -19,19 +21,21 @@ import android.widget.Toast
  *  - ESC / 取消时 buffer 为空，setComposingText("", 1) 清掉下划线拼音。
  *  不用「只 commitText 不 setComposingText」的哑巴方案。
  *
- * 【约束 2 · 候选栏与键盘分离】onCreateCandidatesView 返回缓存的 CandidateBar，
- * onCreateInputView 返回缓存的 MinimalKeyboardView；Android 把候选栏渲染在键盘上方，
- * 绝不把候选栏塞进键盘布局。两个 onCreate*View 都缓存复用，系统多次调用不重建。
+ * 【阶段五修复 · 候选栏遮挡输入框（真机反馈）】
+ * 阶段四用系统 candidates view 通道（onCreateCandidatesView + setCandidatesViewShown）
+ * 时，真机上候选栏一出现，framework 就在 IME 窗口里额外挂一层 candidates frame：
+ *  - 应用窗口被二次 adjustResize，聊天输入框被顶成屏幕顶部一条白线甚至挤出可视区；
+ *  - 候选栏随「有无候选」显示/隐藏，IME 窗口高度来回变化，输入框跟着跳动。
+ * 微信输入法等主流输入法不依赖该通道，而是把候选栏与键盘放在同一个 InputView 里。
+ * 现改为：onCreateCandidatesView() 返回 null 彻底关闭系统候选通道，
+ * onCreateInputView() 返回一个垂直 LinearLayout 根容器，顶部是**固定 44dp 常驻**
+ * 的 CandidateBar、下面是 MinimalKeyboardView；候选栏与键盘仍是两个独立类、
+ * 候选栏仍是只 render 的薄壳，但同属一个窗口、总高度恒定，应用窗口只被压缩一次，
+ * 输入框始终完整可见。所有 setCandidatesViewShown 调用已删除。
  *
- * 【阶段四修复 · 候选栏不显示】
- *  1) 重写 onEvaluateFullscreenMode() 返回 false：禁止 extract 全屏模式，
- *     否则部分 App/横屏/定制 ROM 下候选栏根本不会被挂到键盘上方；
- *  2) applyComposingAndRender 先 setCandidatesViewShown(chineseMode && composing)
- *     再 render；编辑态期间候选栏常驻，不因某次无候选而消失（显示拼音 buffer）；
- *  3) onCreateCandidatesView 创建后立刻 render(session.state())，避免 framework
- *     延迟创建候选 View 时出现空白栏；
- *  4) 词库后台加载完成回调 session.refresh() 走同一个 applyComposingAndRender，
- *     自然触发「重新查候选 + 重新 show」，闭环补齐首次快速输入。
+ * 【阶段四保留 · onEvaluateFullscreenMode】仍返回 false，禁止 extract 全屏模式；
+ * 词库后台加载完成回调 session.refresh() 走同一个 applyComposingAndRender，
+ * 自然触发「重新查候选 + 重新 render」，闭环补齐首次快速输入。
  *
  * 【约束 3 · 词库加载时机】后台 Thread + @Volatile 标志位懒加载，首次
  * onStartInputView 触发；加载完成前降级为无候选但不崩溃，完成后主线程补刷新。
@@ -62,6 +66,8 @@ class ImeService : InputMethodService() {
     private lateinit var prefs: SharedPreferences
     private var candidateBar: CandidateBar? = null
     private var keyboard: MinimalKeyboardView? = null
+    /** 阶段五：候选栏 + 键盘的共用根容器，二者处于同一个 InputView 窗口。 */
+    private var inputRoot: LinearLayout? = null
     private lateinit var session: ImeSession
 
     /** 中文拼音模式（true）/ 英文直出模式（false），与键盘上的「中/英」键同步。 */
@@ -87,8 +93,25 @@ class ImeService : InputMethodService() {
      */
     override fun onEvaluateFullscreenMode(): Boolean = false
 
-    /** 约束 2：缓存复用键盘 View，装配全部交互回调。 */
-    override fun onCreateInputView(): View {
+    /**
+     * 阶段五：一次性创建并缓存 候选栏 + 键盘 + 根容器。
+     * framework 可能多次回调 onCreateInputView，全部复用同一组实例。
+     */
+    private fun ensureViews() {
+        if (candidateBar == null) {
+            candidateBar = CandidateBar(this).apply {
+                onCandidateClick = { index ->
+                    applyComposingAndRender(session.select(index))
+                }
+                onPageClick = { next ->
+                    applyComposingAndRender(if (next) session.nextPage() else session.prevPage())
+                }
+                onClear = {
+                    applyComposingAndRender(session.reset())
+                }
+                render(session.state())       // 创建即渲染，避免空白栏
+            }
+        }
         if (keyboard == null) {
             keyboard = MinimalKeyboardView(this).apply {
                 setEnterLabel(this@ImeService.editorActionLabel(editorInfo))
@@ -101,28 +124,35 @@ class ImeService : InputMethodService() {
                 onModeChanged = { cn -> this@ImeService.setChineseMode(cn) }
             }
         }
-        return keyboard!!
-    }
-
-    /** 约束 2：缓存复用候选栏 View，与键盘分离返回；创建后立即渲染当前状态。 */
-    override fun onCreateCandidatesView(): View {
-        if (candidateBar == null) {
-            candidateBar = CandidateBar(this).apply {
-                onCandidateClick = { index ->
-                    applyComposingAndRender(session.select(index))
-                }
-                onPageClick = { next ->
-                    applyComposingAndRender(if (next) session.nextPage() else session.prevPage())
-                }
-                onClear = {
-                    applyComposingAndRender(session.reset())
-                }
-                render(session.state())       // 阶段四修复点 3：避免延迟创建出现空白栏
+        if (inputRoot == null) {
+            // 高度恒定：候选栏 44dp + 键盘 WRAP_CONTENT（4 行 × 48dp + padding）。
+            // 不随「有无候选」变化，应用窗口只被压缩一次，输入框不会被二次挤没。
+            val barHeight = (44 * resources.displayMetrics.density + 0.5f).toInt()
+            inputRoot = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(Color.parseColor("#D1D5DB"))
+                addView(candidateBar, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, barHeight))
+                addView(keyboard, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT))
             }
             applyConfig()
         }
-        return candidateBar!!
     }
+
+    /** 阶段五：返回内嵌候选栏的根容器（同一个 IME 窗口）。 */
+    override fun onCreateInputView(): View {
+        ensureViews()
+        return inputRoot!!
+    }
+
+    /**
+     * 阶段五：关闭系统候选栏通道。
+     * 返回 null 后 framework 不再创建 mCandidatesFrame，也就不会在候选出现时
+     * 额外抬高 IME 窗口、把应用输入框 resize/pan 出可视区。
+     */
+    override fun onCreateCandidatesView(): View? = null
 
     override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
         super.onStartInput(info, restarting)
@@ -155,7 +185,6 @@ class ImeService : InputMethodService() {
         // 收起键盘：清 composing 并退出编辑态，不留残留下划线拼音
         currentInputConnection?.setComposingText("", 1)
         session.deactivate()
-        setCandidatesViewShown(false)
         super.onFinishInputView(finishingInput)
     }
 
@@ -316,13 +345,14 @@ class ImeService : InputMethodService() {
     }
 
     /**
-     * 约束 1 + 阶段四修复点 2/4：
-     * 每次状态变化都刷新 composing 文本、先 show 候选栏再 render，
-     * 中文编辑态期间候选栏常驻（显示拼音 buffer），英文模式隐藏。
+     * 约束 1 + 阶段五：每次状态变化只刷新 composing 文本与候选栏内容，
+     * **绝不改动 IME 窗口高度**（不调 setCandidatesViewShown、不改 visibility）。
+     * 候选栏在根容器里固定 44dp 常驻，无候选/英文模式显示提示文字，
+     * 因此输入框位置恒定，不会被反复 resize 遮挡。
      */
     private fun applyComposingAndRender(state: SessionState) {
         if (chineseMode) currentInputConnection?.setComposingText(state.buffer, 1)
-        setCandidatesViewShown(chineseMode && state.composing)
+        candidateBar?.setChineseMode(chineseMode)
         candidateBar?.render(state)
     }
 

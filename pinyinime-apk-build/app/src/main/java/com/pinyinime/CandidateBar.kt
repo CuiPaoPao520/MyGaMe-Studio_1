@@ -11,16 +11,16 @@ import android.widget.TextView
 /**
  * CandidateBar.kt — 候选栏薄壳（横排 1-9 候选 + 拼音 buffer + 翻页 + 清空）。
  *
- * 【约束 2 · 候选栏与键盘分离】本 View 由 ImeService.onCreateCandidatesView()
- * 单独返回，Android 会把它渲染在键盘上方；不塞进键盘布局。
- * ImeService 缓存复用本实例，onCreateCandidatesView 可多次调用不重建。
+ * 【阶段五 · 与键盘同窗口】本 View 由 ImeService 挂进 onCreateInputView()
+ * 返回的垂直 LinearLayout 根容器顶部；系统候选栏通道
+ * (onCreateCandidatesView) 返回 null 已关闭。这样候选栏与键盘同属一个 IME
+ * 窗口，总高度恒定，应用输入框不会被二次 resize 遮挡（真机修复点）。
+ * 本类与键盘仍是两个独立类，ImeService 缓存复用本实例。
  *
- * 阶段四修复「候选栏完全不显示」：
- *  - 固定高度 44dp（minimumHeight + 子 View MATCH_PARENT），避免 WRAP_CONTENT
- *    在某些 ROM 上被压成 0；
- *  - 非透明背景、visibility=VISIBLE，保证被 mCandidatesFrame 正常添加；
- *  - 首项高亮蓝底白字，右侧「< 1/12 >」翻页与「✕」清空入口；
- *  - 左侧显示当前拼音 buffer，用户始终看得见输入状态。
+ * 关键约束：**高度恒定 44dp 且常驻 VISIBLE**，无候选 / 英文模式只换文案，
+ * 绝不 GONE 或改 LayoutParams，否则 IME 窗口高度变化会让输入框跳动。
+ *  - 非透明背景，首项高亮蓝底白字，右侧「< 1/12 >」翻页与「✕」清空入口；
+ *  - 左侧显示当前拼音 buffer（无输入时显示模式提示）。
  *
  * 只渲染 SessionState 的 (候选列表, 当前页, 高亮索引)，不算候选；
  * 点击回调交给 ImeSession 处理，与桌面 ui/candidate_window.py 同构。
@@ -45,6 +45,7 @@ class CandidateBar @JvmOverloads constructor(
     private lateinit var clearButton: TextView
     private var fontSize = 15f
     private var pageSize = 5
+    private var chineseMode = true
 
     companion object {
         private const val COLOR_BG = "#F7F8FA"
@@ -130,10 +131,26 @@ class CandidateBar @JvmOverloads constructor(
         }
     }
 
-    /** 只渲染状态机快照：编号候选 + 首项/高亮 + "< 1/12 >" 分页 + buffer。 */
+    /** 中/英模式切换：只影响空态提示文案，不改高度/可见性。 */
+    fun setChineseMode(cn: Boolean) {
+        chineseMode = cn
+        val current = bufferLabel.text.toString()
+        if (current.isEmpty() || current == "拼音" || current == "英文") {
+            bufferLabel.text = if (cn) "拼音" else "英文"
+        }
+    }
+
+    /**
+     * 只渲染状态机快照：编号候选 + 首项/高亮 + "< 1/12 >" 分页 + buffer。
+     * 高度与 visibility 恒定：无输入时左侧显示「拼音 / 英文」提示，候选位留空，
+     * 保证 IME 窗口总高度不随输入状态波动。
+     */
     fun render(state: SessionState) {
-        visibility = VISIBLE
-        bufferLabel.text = state.buffer
+        bufferLabel.text = when {
+            state.buffer.isNotEmpty() -> state.buffer
+            chineseMode -> "拼音"
+            else -> "英文"
+        }
         for (i in candidateLabels.indices) {
             val v = candidateLabels[i]
             if (i < state.candidates.size) {
