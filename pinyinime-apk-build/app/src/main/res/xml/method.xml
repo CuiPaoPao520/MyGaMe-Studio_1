@@ -3,7 +3,7 @@
 <input-method xmlns:android="http://schemas.android.com/apk/res/android"
     android:settingsActivity="com.pinyinime.SettingsActivity">
     <subtype
-        android:label="拼音"
+        android:label="小崔输入法"
         android:imeSubtypeLocale="zh_CN"
         android:imeSubtypeMode="keyboard" />
 </input-method>

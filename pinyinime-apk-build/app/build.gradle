@@ -15,9 +15,25 @@ android {
         versionName '1.0'
     }
 
+    // 固定签名：keystore 随工程版本化，任何机器/云端 runner 构建出的 APK
+    // 签名证书完全一致，可覆盖安装（解决「安装失败(-7) 与已安装应用签名不同」）。
+    // 证书 SHA256: 8C7E97F9F576FC54A78188505F6E66F8C7D779954904A39D5F4780B7B1E8ADFA
+    signingConfigs {
+        pinyinime {
+            storeFile file('certs/pinyinime.keystore')
+            storePassword 'yunvalley2026'
+            keyAlias 'yunvalley'
+            keyPassword 'yunvalley2026'
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig signingConfigs.pinyinime
+        }
         release {
             minifyEnabled false
+            signingConfig signingConfigs.pinyinime
         }
     }
 
