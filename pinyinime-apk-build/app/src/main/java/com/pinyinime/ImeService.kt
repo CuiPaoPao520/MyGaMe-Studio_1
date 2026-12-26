@@ -95,12 +95,27 @@ class ImeService : InputMethodService() {
         return candidateBar!!
     }
 
+    override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInput(info, restarting)
+        // 某些 ROM 收起再弹出键盘时只回调 onStartInput 而不重发 onStartInputView，
+        // 这里也激活编辑态，避免字母被当成非编辑态直接透传上屏。
+        ensureLexiconLoaded()
+        session.activate()
+    }
+
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         applyConfig()
         ensureLexiconLoaded()                 // 约束 3：懒加载，非 onCreate
         session.activate()
         applyComposingAndRender(session.state())
+    }
+
+    override fun onWindowShown() {
+        super.onWindowShown()
+        // 键盘窗口可见期间恒定维持中文编辑态：防止 framework 复用 InputView 后
+        // composing=false 导致拼音字母串裸奔进输入框（如 "jixuyouhua"）。
+        session.activate()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -147,9 +162,15 @@ class ImeService : InputMethodService() {
             session.activate()
             return
         }
+        // feed 前的最后一道兜底：键盘可见时必须是编辑态，否则字母会走
+        // consumed=false 透传，拼音串直接进输入框而候选栏不出现。
+        if (!session.state().composing) session.activate()
         val result = session.feed(key)
         applyComposingAndRender(result.state)
         if (!result.consumed) passthrough(key)
+        // feed 内部 cancel()（ESC / 未知符号键）会把 composing 置 false，
+        // 立刻恢复编辑态，保证下一次按键仍是拼音输入而非英文直出。
+        if (!result.state.composing) applyComposingAndRender(session.activate())
     }
 
     /** 非编辑态 / 未知符号键透传：把逻辑键名还原成真实输入送到焦点输入框。 */
