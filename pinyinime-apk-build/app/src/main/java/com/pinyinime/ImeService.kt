@@ -1,5 +1,6 @@
 package com.pinyinime
 
+import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Color
 import android.inputmethodservice.InputMethodService
@@ -8,6 +9,7 @@ import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.LinearLayout
 import android.widget.Toast
 
@@ -39,12 +41,17 @@ import android.widget.Toast
  *
  * 【约束 3 · 词库加载时机】后台 Thread + @Volatile 标志位懒加载，首次
  * onStartInputView 触发；加载完成前降级为无候选但不崩溃，完成后主线程补刷新。
- * 【约束 4 · 不阻塞 UI 线程】773 条规模下 handleKey 同步切分/查表（微秒级）；
+ * 【约束 4 · 不阻塞 UI 线程】3 万条规模下 handleKey 同步切分/查表（毫秒级以下）；
  * 注释明确「扩展 10 万词库时必须把 split/lookup 移到后台，UI 线程只做 render」。
  *
  * 【阶段四交互】中/英模式、Shift 大小写、?123 符号页、长按连删、
  * 依 EditorInfo.imeOptions 的回车/发送/搜索文字、候选点击/翻页/清空，
  * 全部在本类装配；ImeSession/PinyinSplitter/Lexicon 核心算法零改动。
+ *
+ * 【阶段六交互】键盘三页（LETTERS/SYMBOLS/MORE）切换、Shift 双击大写锁定、
+ * 长按字母弹字符选择、长按空格调 showInputMethodPicker() 切系统输入法、
+ * 中英状态与键盘双向同步；组句/单字降级由 ImeSession.refreshCandidates
+ * 追加 Composer.compose 结果，长拼音串（nihaoyama）不再候选空白。
  *
  * 配置（候选数、字号）走 SharedPreferences，由 SettingsActivity 写入。
  * 【沙盒不可验证，需本地 Android Studio 验证】
@@ -122,6 +129,7 @@ class ImeService : InputMethodService() {
                 onBackspace = { this@ImeService.onBackspace() }
                 onEnter = { this@ImeService.onEnter() }
                 onModeChanged = { cn -> this@ImeService.setChineseMode(cn) }
+                onSwitchKeyboard = { this@ImeService.onSwitchKeyboard() }
             }
         }
         if (inputRoot == null) {
@@ -278,9 +286,11 @@ class ImeService : InputMethodService() {
         if (chineseMode) applyComposingAndRender(session.activate())
     }
 
-    /** 中/英切换：切英文时把未上屏拼音原样提交、隐藏候选栏；切中文恢复编辑态。 */
+    /** 中/英切换：切英文时把未上屏拼音原样提交、隐藏候选；切中文恢复编辑态。 */
     private fun setChineseMode(cn: Boolean) {
         chineseMode = cn
+        // 阶段六：双向同步；键盘自己触发的回调已切过状态，跳过重建避免闪烁
+        if (keyboard?.isChineseMode() != cn) keyboard?.setChineseMode(cn)
         if (!cn) {
             commitRawBuffer()
             session.cancel()
@@ -288,6 +298,16 @@ class ImeService : InputMethodService() {
             session.activate()
         }
         applyComposingAndRender(session.state())
+    }
+
+    /**
+     * 阶段六：长按空格 → 系统输入法选择器（对齐微信长按空格/地球键切键盘）。
+     * 切换前把未上屏的拼音原样提交，避免 composing 残留在别的输入法里。
+     */
+    private fun onSwitchKeyboard() {
+        commitRawBuffer()
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showInputMethodPicker()
     }
 
     /** 无候选时把拼音原样上屏并清空缓存（保持编辑态/候选栏常驻）。 */

@@ -126,11 +126,29 @@ class ImeSession(
     val allCandidates: List<String>
         get() = cands.map { it.word }
 
-    /** 按 buffer 重新切分 + 双索引前缀匹配 + 词频排序，重置页与高亮。 */
+    /**
+     * 按 buffer 重新切分 + 双索引前缀匹配 + 词频排序 + 组句/单字降级，重置页与高亮。
+     *
+     * 阶段六：lookup 的 ③ 合并规则结果优先，随后追加 Composer.compose 的
+     * 组句候选（如 nihaoyama → "你好呀吗"）与逐音节单字降级，按 word 去重。
+     * 原有候选顺序完全不变，词库没有整词条的长拼音串不再候选空白。
+     */
     fun refreshCandidates() {
         val lex = lexiconProvider()
-        cands = if (lex == null) emptyList()
-        else lex.lookup(splitter.split(buffer))
+        if (lex == null) {
+            cands = emptyList()
+        } else {
+            val plans = splitter.split(buffer)
+            val merged = ArrayList<Entry>()
+            val seen = HashSet<String>()
+            for (e in lex.lookup(plans, 200)) {
+                if (seen.add(e.word)) merged.add(e)
+            }
+            for (e in Composer.compose(lex, plans)) {
+                if (seen.add(e.word)) merged.add(e)
+            }
+            cands = merged
+        }
         page = 0
         highlight = 0
     }

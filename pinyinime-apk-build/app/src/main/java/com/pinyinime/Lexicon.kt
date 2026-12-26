@@ -72,6 +72,17 @@ class Lexicon(private val entries: List<Entry>) {
     }
 
     /**
+     * 精确拼音串命中的词条（freq 降序、word 字典序稳定），供 Composer 组句 DP 使用。
+     * 与 matchPlan 的前缀匹配不同：key 必须完全相等，不做前缀扩展。
+     * 只读查询，不改变 lookup 的既有合并规则。
+     */
+    fun exactMatches(pinyin: String): List<Entry> {
+        val hits = ArrayList(pinyinIndex[pinyin] ?: return emptyList())
+        hits.sortWith(compareBy<Entry>({ -it.freq }, { it.word }))
+        return hits
+    }
+
+    /**
      * ③ 合并规则（与桌面 core.lexicon.lookup 的 docstring 完全一致）：
      * 1. 方案优先：plans 中靠前的方案整体先于靠后的方案；
      * 2. 同方案内：命中词条按 freq 降序（freq 相同按 word 字典序保证稳定）；

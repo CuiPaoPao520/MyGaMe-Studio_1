@@ -2,6 +2,7 @@ package com.pinyinime
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Handler
@@ -11,24 +12,31 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.widget.LinearLayout
+import android.widget.PopupWindow
 import android.widget.TextView
 
 /**
  * KeyboardView.kt — 现代移动端键盘（文件名沿用交付清单，类名 MinimalKeyboardView，
  * 避免与已 deprecated 的 android.inputmethodservice.KeyboardView 混淆）。
  *
- * 阶段四重构：纯 View（LinearLayout + TextView 作按键），无 XML 布局、无第三方库、
+ * 纯 View（LinearLayout + TextView 作按键），无 XML 布局、无第三方库、
  * 不用 KeyboardView。视觉用代码构造 GradientDrawable + StateListDrawable：
- *  - 键盘底 #D1D5DB，字母键白色圆角 8dp 带按压变深，功能键灰，回车/发送蓝色；
- *  - 4 行标准布局：10 键 / 9 键（左右半键缩进）/ Shift+7 字母+⌫ / ?123+中英+空格+回车；
- *  - Shift 一次性大写（英文模式生效），切到英文自动首字母大写；
- *  - 中/英切换回调 onModeChanged(true=中文)；
- *  - ?123 符号数字页：0-9、中文标点、常用符号，带「ABC」返回键；
- *  - ⌫ 长按连续删（400ms 后每 70ms 一次），字母长按输出对应数字/符号（基础版）；
- *  - 回车键文字由 ImeService 依 EditorInfo.imeOptions 通过 setEnterLabel 注入。
+ * 白圆角键 + 按压变深、功能键灰、回车/发送蓝、键盘底浅灰。
  *
- * 【约束 2】本 View 由 ImeService.onCreateInputView() 返回，候选栏由
- * onCreateCandidatesView() 独立返回并渲染在键盘上方。
+ * 【阶段六 · 键盘/中英/符号切换深度打磨，对标微信输入法】
+ *  - 三页状态：LETTERS（4 行 QWERTY）/ SYMBOLS（数字 + 中文标点 + 常用符号）
+ *    / MORE（括号、数学、货币、全角符号）；`?123` → SYMBOLS，`更多` → MORE，
+ *    `常用`/`ABC` → 返回，切页只重建行、**总高度恒定 4 行**，不触发窗口 resize。
+ *  - 中英切换：字母页与符号页功能行都有「中/英」键，双向同步到 ImeService；
+ *    切英文自动首字母大写（shiftOn=true），切中文复位小写并解除大写锁定；
+ *    切换只刷新文字/大小写，不重建整页，避免键盘闪烁。
+ *  - Shift：单击一次性大写；300ms 内双击进入大写锁定（蓝底常亮），再点解除。
+ *  - 长按字母弹字符选择 PopupWindow（数字/符号，非 focusable，不抢 IME 焦点）；
+ *  - 长按空格回调 onSwitchKeyboard → 系统输入法选择器（键盘切换）；
+ *  - ⌫ 长按 400ms 后每 70ms 连删；回车文字由 ImeService 依 EditorInfo 注入。
+ *
+ * 【阶段五保持】本 View 挂进 ImeService 的 InputView 根容器，与候选栏同窗口，
+ * 高度恒定，应用输入框不会被二次 resize 遮挡。
  * 【沙盒不可验证，需本地 Android Studio 验证】
  */
 class MinimalKeyboardView @JvmOverloads constructor(
@@ -46,25 +54,35 @@ class MinimalKeyboardView @JvmOverloads constructor(
     var onEnter: (() -> Unit)? = null
     /** 中/英切换：true=中文拼音模式，false=英文直出模式。 */
     var onModeChanged: ((Boolean) -> Unit)? = null
+    /** 长按空格：切系统输入法（对齐微信长按空格/地球键）。 */
+    var onSwitchKeyboard: (() -> Unit)? = null
 
     companion object {
         private const val ROW1 = "qwertyuiop"
         private const val ROW2 = "asdfghjkl"
         private const val ROW3 = "zxcvbnm"
 
-        // 字母长按的扩展字符（基础版：直接上屏，不做弹窗）
-        private val LONG_EXTRA = mapOf(
-            'q' to "1", 'w' to "2", 'e' to "3", 'r' to "4", 't' to "5",
-            'y' to "6", 'u' to "7", 'i' to "8", 'o' to "9", 'p' to "0",
-            'a' to "@", 's' to "#", 'd' to "￥", 'f' to "%", 'g' to "&",
-            'h' to "*", 'j' to "-", 'k' to "+", 'l' to "=",
-            'z' to "，", 'x' to "。", 'c' to "？", 'v' to "！",
-            'b' to "、", 'n' to "：", 'm' to "；"
+        /** 长按字母的字符选择项（弹窗内可选，不止一个字符）。 */
+        private val LONG_EXTRA: Map<Char, List<String>> = mapOf(
+            'q' to listOf("1", "！"), 'w' to listOf("2", "？"), 'e' to listOf("3", "～"),
+            'r' to listOf("4", "¥"), 't' to listOf("5", "€"), 'y' to listOf("6", "°"),
+            'u' to listOf("7", "·"), 'i' to listOf("8", "…"), 'o' to listOf("9", "—"),
+            'p' to listOf("0", "、"),
+            'a' to listOf("@", "【"), 's' to listOf("#", "】"), 'd' to listOf("￥", "《"),
+            'f' to listOf("%", "》"), 'g' to listOf("&", "「"), 'h' to listOf("*", "」"),
+            'j' to listOf("-", "＋"), 'k' to listOf("+", "＝"), 'l' to listOf("=", "÷"),
+            'z' to listOf("，", "。"), 'x' to listOf("。", "？"), 'c' to listOf("？", "！"),
+            'v' to listOf("！", "、"), 'b' to listOf("、", "："), 'n' to listOf("：", "；"),
+            'm' to listOf("；", "“")
         )
 
         private val SYM_ROW1 = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
         private val SYM_ROW2 = listOf("，", "。", "？", "！", "、", "：", "；", "“", "”", "…")
         private val SYM_ROW3 = listOf("@", "#", "%", "&", "*", "(", ")")
+
+        private val MORE_ROW1 = listOf("【", "】", "《", "》", "「", "」", "（", "）", "[", "]")
+        private val MORE_ROW2 = listOf("＋", "－", "×", "÷", "＝", "￥", "＄", "€", "°", "·")
+        private val MORE_ROW3 = listOf("~", "^", "_", "|", "\\", "<", ">")
 
         private const val COLOR_BG = "#D1D5DB"
         private const val COLOR_KEY = "#FFFFFF"
@@ -77,11 +95,13 @@ class MinimalKeyboardView @JvmOverloads constructor(
         private const val COLOR_ACCENT_TEXT = "#FFFFFF"
     }
 
+    private enum class Page { LETTERS, SYMBOLS, MORE }
     private enum class Face { LETTER, FUNCTION, ACCENT }
 
     private var chineseMode = true
     private var shiftOn = false
-    private var symbolPage = false
+    private var shiftLocked = false
+    private var page = Page.LETTERS
     private var enterLabel = "回车"
 
     /** 字母键引用，用于 Shift 切换时刷新大小写。 */
@@ -92,6 +112,8 @@ class MinimalKeyboardView @JvmOverloads constructor(
 
     private val repeatHandler = Handler(Looper.getMainLooper())
     private var repeatRunnable: Runnable? = null
+    private var longPopup: PopupWindow? = null
+    private var lastShiftClickMs = 0L
 
     init {
         orientation = VERTICAL
@@ -108,10 +130,15 @@ class MinimalKeyboardView @JvmOverloads constructor(
         enterKey?.text = enterLabel
     }
 
-    /** 外部（设置/恢复状态）强制设定中英模式，不触发回调。 */
+    /** 外部（ImeService 装配/恢复状态）强制设定中英模式，不触发回调。 */
     fun setChineseMode(cn: Boolean) {
         chineseMode = cn
-        if (!cn) shiftOn = true            // 英文首字母自动大写
+        if (!cn) {
+            shiftOn = true                 // 英文首字母自动大写
+        } else {
+            shiftOn = false
+            shiftLocked = false
+        }
         buildRows()
     }
 
@@ -127,13 +154,19 @@ class MinimalKeyboardView @JvmOverloads constructor(
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(48))
     }
 
+    /** 切页只重建 4 行，总高度恒定，不触发 IME 窗口高度变化。 */
     private fun buildRows() {
+        dismissLongPopup()
         removeAllViews()
         letterKeys.clear()
         shiftKey = null
         modeKey = null
         enterKey = null
-        if (symbolPage) buildSymbolRows() else buildLetterRows()
+        when (page) {
+            Page.LETTERS -> buildLetterRows()
+            Page.SYMBOLS -> buildSymbolRows()
+            Page.MORE -> buildMoreRows()
+        }
         refreshShift()
         refreshMode()
     }
@@ -185,27 +218,28 @@ class MinimalKeyboardView @JvmOverloads constructor(
     private fun letterKey(ch: Char, weight: Float = 1f): TextView {
         val v = makeKey(ch.toString(), weight, Face.LETTER)
         v.setOnClickListener {
-            onLetter?.invoke(if (shiftOn) ch.uppercase() else ch.toString())
-            if (shiftOn) {                 // 一次性 Shift，按完自动复位
+            onLetter?.invoke(if (effectiveShift()) ch.uppercase() else ch.toString())
+            if (shiftOn && !shiftLocked) {      // 一次性 Shift，按完自动复位
                 shiftOn = false
                 refreshShift()
             }
         }
-        val extra = LONG_EXTRA[ch]
-        if (extra != null) {
+        val extras = LONG_EXTRA[ch]
+        if (extras != null) {
             v.isLongClickable = true
             v.setOnLongClickListener {
-                onText?.invoke(extra)      // 基础版长按：直接上屏扩展字符
-                if (shiftOn) { shiftOn = false; refreshShift() }
-                true                       // 消费长按，避免抬起时再触发字母 click
+                showLongPopup(v, extras)          // 基础版长按弹窗：可选数字/符号
+                true                              // 消费长按，避免抬起时再触发字母 click
             }
         }
         letterKeys.add(v to ch)
         return v
     }
 
-    private fun textKey(label: String, weight: Float = 1f, face: Face = Face.LETTER): TextView {
-        val v = makeKey(label, weight, face, if (label.length > 2) 15f else 19f)
+    private fun effectiveShift(): Boolean = shiftOn || shiftLocked
+
+    private fun textKey(label: String, weight: Float = 1f): TextView {
+        val v = makeKey(label, weight, Face.LETTER)
         v.setOnClickListener { onText?.invoke(label) }
         return v
     }
@@ -221,32 +255,56 @@ class MinimalKeyboardView @JvmOverloads constructor(
         }
         addRow { row ->
             val shift = makeKey("⇧", 1.5f, Face.FUNCTION, 22f)
-            shift.setOnClickListener {
-                shiftOn = !shiftOn
-                refreshShift()
-            }
+            shift.setOnClickListener { onShiftClick() }
             shiftKey = shift
             row.addView(shift)
             for (ch in ROW3) row.addView(letterKey(ch))
             row.addView(backspaceKey(1.5f))
         }
-        addRow { row ->
-            val sym = makeKey("?123", 1.5f, Face.FUNCTION, 15f)
-            sym.setOnClickListener { symbolPage = true; buildRows() }
-            row.addView(sym)
+        buildFunctionRow(pageSwitchLabel = "?123", pageSwitch = { page = Page.SYMBOLS })
+    }
 
-            val mode = makeKey("中", 1.5f, Face.FUNCTION, 17f)
-            mode.setOnClickListener {
-                chineseMode = !chineseMode
-                if (!chineseMode) shiftOn = true   // 英文首字母自动大写
-                refreshMode()
-                onModeChanged?.invoke(chineseMode)
-            }
-            modeKey = mode
-            row.addView(mode)
+    private fun buildSymbolRows() {
+        addRow { row -> for (s in SYM_ROW1) row.addView(textKey(s)) }
+        addRow { row -> for (s in SYM_ROW2) row.addView(textKey(s)) }
+        addRow { row ->
+            val more = makeKey("更多", 1.5f, Face.FUNCTION, 15f)
+            more.setOnClickListener { page = Page.MORE; buildRows() }
+            row.addView(more)
+            for (s in SYM_ROW3) row.addView(textKey(s))
+            row.addView(backspaceKey(1.5f))
+        }
+        buildFunctionRow(pageSwitchLabel = "ABC", pageSwitch = { page = Page.LETTERS })
+    }
+
+    private fun buildMoreRows() {
+        addRow { row -> for (s in MORE_ROW1) row.addView(textKey(s)) }
+        addRow { row -> for (s in MORE_ROW2) row.addView(textKey(s)) }
+        addRow { row ->
+            val back = makeKey("常用", 1.5f, Face.FUNCTION, 15f)
+            back.setOnClickListener { page = Page.SYMBOLS; buildRows() }
+            row.addView(back)
+            for (s in MORE_ROW3) row.addView(textKey(s))
+            row.addView(backspaceKey(1.5f))
+        }
+        buildFunctionRow(pageSwitchLabel = "ABC", pageSwitch = { page = Page.LETTERS })
+    }
+
+    /**
+     * 统一功能行：返回/页切换 + 中英 + 空格（长按切输入法）+ 回车。
+     * 三页布局一致，切页时窗口高度不变。
+     */
+    private fun buildFunctionRow(pageSwitchLabel: String, pageSwitch: () -> Unit) {
+        addRow { row ->
+            val sym = makeKey(pageSwitchLabel, 1.5f, Face.FUNCTION, 15f)
+            sym.setOnClickListener { pageSwitch(); buildRows() }
+            row.addView(sym)
+            row.addView(modeKey())
 
             val space = makeKey("空格", 4.5f, Face.LETTER, 16f)
             space.setOnClickListener { onSpace?.invoke() }
+            space.isLongClickable = true
+            space.setOnLongClickListener { onSwitchKeyboard?.invoke(); true }
             row.addView(space)
 
             val enter = makeKey(enterLabel, 2.5f, Face.ACCENT, 16f)
@@ -256,40 +314,79 @@ class MinimalKeyboardView @JvmOverloads constructor(
         }
     }
 
-    private fun buildSymbolRows() {
-        addRow { row ->
-            for (s in SYM_ROW1) row.addView(textKey(s))
-        }
-        addRow { row ->
-            for (s in SYM_ROW2) row.addView(textKey(s))
-        }
-        addRow { row ->
-            val back = makeKey("ABC", 1.5f, Face.FUNCTION, 15f)
-            back.setOnClickListener { symbolPage = false; buildRows() }
-            row.addView(back)
-            for (s in SYM_ROW3) row.addView(textKey(s))
-            row.addView(backspaceKey(1.5f))
-        }
-        addRow { row ->
-            val mode = makeKey(if (chineseMode) "中" else "英", 1.5f, Face.FUNCTION, 17f)
-            mode.setOnClickListener {
-                chineseMode = !chineseMode
-                if (!chineseMode) shiftOn = true
-                refreshMode()
-                onModeChanged?.invoke(chineseMode)
+    /** 中/英键：只刷新文字与大小写，不重建整页，避免键盘闪烁。 */
+    private fun modeKey(): TextView {
+        val v = makeKey(if (chineseMode) "中" else "英", 1.5f, Face.FUNCTION, 17f)
+        v.setOnClickListener {
+            chineseMode = !chineseMode
+            if (!chineseMode) {
+                shiftOn = true              // 英文首字母自动大写
+            } else {
+                shiftOn = false
+                shiftLocked = false
             }
-            modeKey = mode
-            row.addView(mode)
-
-            val space = makeKey("空格", 6f, Face.LETTER, 16f)
-            space.setOnClickListener { onSpace?.invoke() }
-            row.addView(space)
-
-            val enter = makeKey(enterLabel, 2.5f, Face.ACCENT, 16f)
-            enter.setOnClickListener { onEnter?.invoke() }
-            enterKey = enter
-            row.addView(enter)
+            refreshShift()
+            refreshMode()
+            onModeChanged?.invoke(chineseMode)
         }
+        modeKey = v
+        return v
+    }
+
+    /** 单击一次性大写；300ms 内双击进入大写锁定，再点解除。 */
+    private fun onShiftClick() {
+        val now = System.currentTimeMillis()
+        if (now - lastShiftClickMs < 300L) {
+            shiftLocked = true
+            shiftOn = true
+        } else if (shiftLocked) {
+            shiftLocked = false
+            shiftOn = false
+        } else {
+            shiftOn = !shiftOn
+        }
+        lastShiftClickMs = now
+        refreshShift()
+    }
+
+    /** 长按字母：弹出非 focusable 的字符选择 PopupWindow，不抢 IME 焦点。 */
+    private fun showLongPopup(anchor: View, items: List<String>) {
+        dismissLongPopup()
+        val row = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor(COLOR_KEY))
+                cornerRadius = dp(8).toFloat()
+            }
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+        }
+        for (s in items) {
+            val item = TextView(context).apply {
+                text = s
+                textSize = 20f
+                gravity = Gravity.CENTER
+                setTextColor(Color.parseColor(COLOR_TEXT))
+                layoutParams = LayoutParams(dp(44), dp(46))
+                setOnClickListener {
+                    onText?.invoke(s)
+                    dismissLongPopup()
+                }
+            }
+            row.addView(item)
+        }
+        val popup = PopupWindow(
+            row, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, false
+        ).apply {
+            isOutsideTouchable = true
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        }
+        popup.showAsDropDown(anchor, 0, -dp(56))
+        longPopup = popup
+    }
+
+    private fun dismissLongPopup() {
+        longPopup?.dismiss()
+        longPopup = null
     }
 
     /** 退格键：按下立即删一次，400ms 后每 70ms 连删，抬起/取消停止。 */
@@ -326,13 +423,15 @@ class MinimalKeyboardView @JvmOverloads constructor(
     }
 
     private fun refreshShift() {
+        val upper = effectiveShift()
         for ((v, ch) in letterKeys) {
-            v.text = if (shiftOn) ch.uppercase() else ch.toString()
+            v.text = if (upper) ch.uppercase() else ch.toString()
         }
-        shiftKey?.background = keyDrawable(if (shiftOn) Face.ACCENT else Face.FUNCTION)
+        shiftKey?.background = keyDrawable(if (upper) Face.ACCENT else Face.FUNCTION)
         shiftKey?.setTextColor(
-            Color.parseColor(if (shiftOn) COLOR_ACCENT_TEXT else COLOR_TEXT)
+            Color.parseColor(if (upper) COLOR_ACCENT_TEXT else COLOR_TEXT)
         )
+        shiftKey?.text = if (shiftLocked) "⇪" else "⇧"   // ⇪ 表示大写锁定
     }
 
     private fun refreshMode() {
@@ -341,6 +440,7 @@ class MinimalKeyboardView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         stopRepeat()
+        dismissLongPopup()
         super.onDetachedFromWindow()
     }
 }
