@@ -96,6 +96,9 @@ class CandidateBar @JvmOverloads constructor(
     private lateinit var toolRow: LinearLayout
     /** 阶段十六：候选行空闲态的常用标点快捷条，与 scroller 同容器切 visibility。 */
     private lateinit var quickRow: LinearLayout
+    /** 阶段十八：工具栏状态同步 —— 记录 kindName→图标，随键盘页/中英态高亮。 */
+    private val toolIcons = HashMap<String, ImageView>()
+    private var activeTool: String? = null
     /** 阶段十六：候选横滑区引用，render 中与 quickRow 互切 visibility。 */
     private lateinit var scrollerLayer: HorizontalScrollView
     private val candidateRow = LinearLayout(context)
@@ -264,8 +267,10 @@ class CandidateBar @JvmOverloads constructor(
                     addState(intArrayOf(android.R.attr.state_pressed), oval(COLOR_TOOL_PRESSED))
                     addState(intArrayOf(), oval(COLOR_TOOL))
                 }
+                elevation = dp(2).toFloat()      // 阶段十八：圆标轻微悬浮感
                 setOnClickListener { action() }
             }
+            toolIcons[kindName] = icon
             cell.addView(icon, LayoutParams(dp(TOOL_ICON_DP), dp(TOOL_ICON_DP)))
             row.addView(cell)
         }
@@ -307,6 +312,23 @@ class CandidateBar @JvmOverloads constructor(
         }
         return row
     }
+
+    /**
+     * 阶段十八 · 工具栏状态同步：把当前键盘页/中英模式对应的圆标染成微信绿，
+     * 其余恢复深灰。只换自绘 Drawable 的颜色，不改 OVAL 背景、按压态、
+     * 尺寸与 44dp 高度 —— 窗口高度恒定约束不破。
+     */
+    fun setActiveTool(kindName: String?) {
+        activeTool = kindName
+        for ((name, icon) in toolIcons) {
+            val tint = if (name == kindName || (name == "PLUS" && kindName == null))
+                Color.parseColor(COLOR_FIRST) else Color.parseColor(COLOR_TEXT)
+            icon.setImageDrawable(ImeIcons.drawable(ImeIcons.Kind.valueOf(name), tint))
+        }
+    }
+
+    /** 当前高亮的工具（供状态自检/调试）。 */
+    fun activeToolName(): String? = activeTool
 
     /** 小控件工厂：统一字号/居中/可点击/文字色，并带明确的图标语义说明。 */
     private fun control(text: String, color: String, size: Float, desc: String): TextView {

@@ -133,6 +133,9 @@ class ImeService : InputMethodService() {
         /** 阶段十七：1:1 复刻的大写键面开关，默认 true（截图风格）。 */
         const val KEY_KEY_FACE_UPPER = "key_face_upper"
         private const val ASSET = "lexicon.txt"
+        /** 阶段十八：上滑清空分批删除的单批字符数与最大轮数（小 IPC、不卡重写）。 */
+        private const val CLEAR_CHUNK = 2048
+        private const val CLEAR_MAX_ROUNDS = 16
     }
 
     @Volatile private var loadedLexicon: Lexicon? = null
@@ -173,6 +176,12 @@ class ImeService : InputMethodService() {
             userFreqProvider = { userLex.snapshot() },
             onWordSelected = { word -> userLex.record(word) }
         )
+        // 阶段十八：语音输入回调桥（同进程，无强引用泄漏）
+        VoiceBridge.deliver = { text -> deliverVoiceText(text) }
+        VoiceBridge.onListeningStateChanged = { active ->
+            mainHandler.post { keyboard?.setVoiceActive(active) }
+        }
+        VoiceBridge.onPartialText = { _ -> }
         applyConfig()
     }
 
@@ -228,6 +237,10 @@ class ImeService : InputMethodService() {
                 onEnter = { this@ImeService.onEnter() }
                 onModeChanged = { cn -> this@ImeService.setChineseMode(cn) }
                 onSwitchKeyboard = { this@ImeService.onSwitchKeyboard() }
+                // 阶段十八：长按空格由「切换输入法」改为真正的语音输入
+                onVoiceInput = { this@ImeService.startVoiceInput() }
+                // 阶段十八：键盘页变化 → 顶部圆标高亮对应入口
+                onPageChanged = { page -> this@ImeService.syncActiveTool(page) }
                 onEnterLongPress = { this@ImeService.onEnterLongPress() }
                 // 阶段十二：剪贴板页数据/点击上屏/清空
                 clipboardProvider = { this@ImeService.clipboard.history() }
@@ -297,6 +310,13 @@ class ImeService : InputMethodService() {
         keyboard?.setEnterLabel(editorActionLabel(editorInfo))
         if (chineseMode) session.activate() else session.cancel()
         applyComposingAndRender(session.state())
+        // 阶段十八：语音识别完成时输入框焦点可能还没回来，InputConnection 为空；
+        // 此时 deliverVoiceText 会把文本暂存到 VoiceBridge.pendingText，
+        // 等回到输入框的 onStartInputView 在这里补一次上屏，绝不丢结果。
+        VoiceBridge.pendingText?.let {
+            VoiceBridge.pendingText = null
+            deliverVoiceText(it)
+        }
     }
 
     /**
@@ -325,6 +345,7 @@ class ImeService : InputMethodService() {
     /** 阶段十二：服务销毁时注销剪贴板监听，避免泄漏。 */
     override fun onDestroy() {
         if (::clipboard.isInitialized) clipboard.stop()
+        VoiceBridge.clear()
         super.onDestroy()
     }
 
@@ -398,11 +419,18 @@ class ImeService : InputMethodService() {
         val ic = currentInputConnection ?: return
         currentInputConnection?.setComposingText("", 1)
         try {
-            val before = ic.getTextBeforeCursor(100000, 0)?.length ?: 0
-            val after = ic.getTextAfterCursor(100000, 0)?.length ?: 0
-            if (before + after > 0) {
+            // 阶段十八 · 速度优化：不再一次性请求 100000 字符（大对象 IPC 会卡住
+            // 重写输入的第一帧）。改为每批最多 2048 字循环删除，最多 16 轮，
+            // 每轮都是小 IPC；清空后立刻返回，用户即可继续输入。
+            var removed = false
+            repeat(CLEAR_MAX_ROUNDS) {
+                val before = ic.getTextBeforeCursor(CLEAR_CHUNK, 0)?.length ?: 0
+                val after = ic.getTextAfterCursor(CLEAR_CHUNK, 0)?.length ?: 0
+                if (before + after == 0) return@repeat
                 ic.deleteSurroundingText(before, after)
-            } else {
+                removed = true
+            }
+            if (!removed) {
                 ic.performContextMenuAction(android.R.id.selectAll)
                 ic.commitText("", 1)
             }
@@ -500,6 +528,8 @@ class ImeService : InputMethodService() {
     /** 中/英切换：切英文时把未上屏拼音原样提交、隐藏候选；切中文恢复编辑态。 */
     private fun setChineseMode(cn: Boolean) {
         chineseMode = cn
+        // 阶段十八：中英切换即时同步顶部圆标高亮
+        syncActiveTool("LETTERS")
         prefs.edit().putBoolean(KEY_CHINESE_MODE, cn).apply()   // 阶段八：下次弹出保持
         // 阶段六：双向同步；键盘自己触发的回调已切过状态，跳过重建避免闪烁
         if (keyboard?.isChineseMode() != cn) keyboard?.setChineseMode(cn)
@@ -557,6 +587,56 @@ class ImeService : InputMethodService() {
      * 自定义 actionId 优先用 App 提供的 actionLabel；其次按 imeOptions 映射；
      * 默认回落到「换行」（阶段十五对齐截图）。
      */
+    /**
+     * 阶段十八 · 工具栏状态同步：键盘页与中英模式决定哪个圆标染绿。
+     * LETTERS 页空闲时高亮品牌 ＋；英文模式优先高亮「文A」提示可切回中文。
+     */
+    private fun syncActiveTool(page: String) {
+        val tool = when {
+            !chineseMode -> "TRANSLATE"
+            page == "SYMBOLS" -> "GESTURE"
+            page == "MORE" -> "CUBE"
+            page == "CLIPBOARD" -> "CLIPBOARD"
+            else -> "PLUS"
+        }
+        candidateBar?.setActiveTool(tool)
+    }
+
+    /**
+     * 阶段十八 · 长按空格 → 语音输入：
+     * 起透明 VoiceInputActivity（申请录音权限 + 系统 SpeechRecognizer），
+     * 识别结果经 VoiceBridge.deliver 回到 deliverVoiceText 上屏。
+     * 起 Activity 前先清掉未上屏拼音，避免语音文本与 composing 区域冲突。
+     */
+    private fun startVoiceInput() {
+        session.reset()
+        currentInputConnection?.setComposingText("", 1)
+        applyComposingAndRender(session.state())
+        try {
+            val intent = Intent(this, VoiceInputActivity::class.java)
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            startActivity(intent)
+        } catch (e: Exception) {
+            Log.d("PinyinIME", "语音输入启动失败: ${e.message}")
+            Toast.makeText(this, "语音输入不可用", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** 识别结果上屏；InputConnection 暂不可用时存 pendingText 等下次 onStartInputView。 */
+    private fun deliverVoiceText(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val ic = currentInputConnection
+        if (ic == null) {
+            VoiceBridge.pendingText = clean
+            return
+        }
+        session.reset()
+        ic.setComposingText("", 1)
+        ic.commitText(clean, 1)
+        applyComposingAndRender(session.state())
+    }
+
     /** 阶段十五：工具栏 ＋ 打开设置页；从 IME 起 Activity 需 NEW_TASK，失败只记日志。 */
     private fun openSettings() {
         try {

@@ -95,6 +95,10 @@ class MinimalKeyboardView @JvmOverloads constructor(
     var onModeChanged: ((Boolean) -> Unit)? = null
     /** 长按空格：切系统输入法（对齐微信长按空格/地球键）。 */
     var onSwitchKeyboard: (() -> Unit)? = null
+    /** 阶段十八：长按空格 → 真正的语音输入（回调到 ImeService.startVoiceInput）。 */
+    var onVoiceInput: (() -> Unit)? = null
+    /** 阶段十八：键盘页变化 → 顶部工具栏同步高亮对应圆标（传 Page.name）。 */
+    var onPageChanged: ((String) -> Unit)? = null
     /** 阶段八：长按回车/发送 → 直接换行（对齐微信长按发送换行）。 */
     var onEnterLongPress: (() -> Unit)? = null
     /** 阶段十二：剪贴板页点击某条历史文本 → 交给 ImeService 上屏。 */
@@ -161,8 +165,15 @@ class MinimalKeyboardView @JvmOverloads constructor(
         private const val COLOR_PANEL_STROKE = "#E3E7EE"
         private const val CORNER_DP = 11
         /* 阶段十三：退格键上滑手势阈值（dp）。HINT 起显示提示气泡，CLEAR 触发清空。 */
-        private const val SWIPE_HINT_DP = 16
-        private const val SWIPE_CLEAR_DP = 40
+        /* 阶段十八 · 速度优化：提示/清空阈值下调、连删初始延迟缩短、
+         * 间隔随按住时长分段加速（80ms → 32ms），清空后气泡快速收起。 */
+        private const val SWIPE_HINT_DP = 12
+        private const val SWIPE_CLEAR_DP = 32
+        private const val REPEAT_INITIAL_MS = 280L
+        private const val REPEAT_START_MS = 80L
+        private const val REPEAT_MIN_MS = 32L
+        private const val REPEAT_STEP_MS = 12L
+        private const val SWIPE_HINT_DISMISS_MS = 400L
     }
 
     /** 阶段十二：CLIPBOARD 为剪贴板历史页，仍是同一套 4 行结构，窗口高度不变。 */
@@ -188,6 +199,9 @@ class MinimalKeyboardView @JvmOverloads constructor(
     private var modeKey: TextView? = null
     private var enterKey: TextView? = null
     private var spaceKey: TextView? = null
+    /** 阶段十八：语音聆听态（麦克风图标变绿、空格文案变「聆听中…」）。 */
+    private var voiceActive = false
+    private var micDrawable: android.graphics.drawable.Drawable? = null
     /** 阶段十五：工具栏 😀 圆按钮复用功能行 emoji 键作弹窗锚点。 */
     private var emojiAnchor: TextView? = null
 
@@ -235,7 +249,7 @@ class MinimalKeyboardView @JvmOverloads constructor(
      */
     fun setSpaceLabel(label: String) {
         spaceLabel = if (label.isEmpty()) "空格" else label
-        spaceKey?.text = spaceLabel
+        if (!voiceActive) spaceKey?.text = spaceLabel   // 聆听态文案优先
     }
 
     /** 外部（ImeService 装配/恢复状态）强制设定中英模式，不触发回调。 */
@@ -279,6 +293,7 @@ class MinimalKeyboardView @JvmOverloads constructor(
         }
         refreshShift()
         refreshMode()
+        onPageChanged?.invoke(page.name)
     }
 
     private fun addRow(build: (LinearLayout) -> Unit) {
@@ -347,7 +362,23 @@ class MinimalKeyboardView @JvmOverloads constructor(
         }
     }
 
-    /** 阶段十七：设置页「大写键面」开关热更新（默认 true = 截图风格）。 */
+    /**
+     * 阶段十八：语音聆听态热更新 —— 麦克风图标变微信绿、空格文案变「聆听中…」，
+     * 结束时恢复「选词/空格」。只刷 drawable 与文字，不重建行、不改窗口高度。
+     */
+    fun setVoiceActive(active: Boolean) {
+        voiceActive = active
+        spaceKey?.let { v ->
+            val layer = v.background as? LayerDrawable
+            if (layer != null && layer.numberOfLayers >= 2) {
+                layer.setDrawable(1, ImeIcons.drawable(ImeIcons.Kind.MIC,
+                    Color.parseColor(if (active) COLOR_ACCENT else COLOR_HINT)))
+            }
+            v.text = if (active) "聆听中…" else spaceLabel
+        }
+    }
+
+    /** 阶段十八：设置页「大写键面」开关热更新（默认 true = 截图风格）。 */
     fun setKeyFaceUpper(upper: Boolean) {
         keyFaceUpper = upper
         refreshShift()
@@ -566,15 +597,17 @@ class MinimalKeyboardView @JvmOverloads constructor(
             comma.setOnLongClickListener { showLongPopup(comma, listOf("，", "。")); true }
             row.addView(comma)
 
-            // 阶段十七 · 1:1 复刻：宽空格键中央绘制灰色麦克风线稿（截图样式），
-            // 底部保留动态「选词/空格」小字。麦克风是装饰图层、不单独可点，
-            // 没有语音输入实现，因此整个空格键仍是单一可点区域，长按切输入法。
+            // 阶段十八 · 麦克风不再只是装饰：宽空格键中央的线稿图标
+            // 在语音聆听时变微信绿，底部保留动态「选词/空格/聆听中…」小字。
+            // 整个空格键仍是单一可点区域：点击出空格/选词，长按启动语音输入；
+            // 切换输入法入口收敛到顶部工具栏的 ⌨ 圆标。
             val space = makeKey(spaceLabel, 3.4f, Face.LETTER, 13f).apply {
                 gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                 setPadding(0, 0, 0, dp(4))
+                micDrawable = ImeIcons.drawable(ImeIcons.Kind.MIC,
+                    Color.parseColor(if (voiceActive) COLOR_ACCENT else COLOR_HINT))
                 background = LayerDrawable(arrayOf(
-                    keyDrawable(Face.LETTER),
-                    ImeIcons.drawable(ImeIcons.Kind.MIC, Color.parseColor(COLOR_HINT))
+                    keyDrawable(Face.LETTER), micDrawable
                 )).apply {
                     setLayerGravity(1, Gravity.CENTER)
                     setLayerWidth(1, dp(22))
@@ -584,8 +617,8 @@ class MinimalKeyboardView @JvmOverloads constructor(
             }
             space.setOnClickListener { onSpace?.invoke() }
             space.isLongClickable = true
-            space.setOnLongClickListener { onSwitchKeyboard?.invoke(); true }
-            space.contentDescription = "空格，编辑态选词，长按切换输入法"
+            space.setOnLongClickListener { onVoiceInput?.invoke(); true }
+            space.contentDescription = "空格，编辑态选词，长按语音输入"
             spaceKey = space
             row.addView(space)
 
@@ -719,16 +752,22 @@ class MinimalKeyboardView @JvmOverloads constructor(
                     swipeFired = false
                     view.isPressed = true
                     onBackspace?.invoke()
+                    // 阶段十八：连删从 80ms 起按每次 -12ms 加速到 32ms，
+                    // 长按越久删得越快；上滑触发清空后立即停，不补一次普通删除。
                     val r = object : Runnable {
+                        private var step = 0
                         override fun run() {
                             if (!swipeFired) {
                                 onBackspace?.invoke()
-                                repeatHandler.postDelayed(this, 70L)
+                                step += 1
+                                val delay = (REPEAT_START_MS - step * REPEAT_STEP_MS)
+                                    .coerceAtLeast(REPEAT_MIN_MS)
+                                repeatHandler.postDelayed(this, delay)
                             }
                         }
                     }
                     repeatRunnable = r
-                    repeatHandler.postDelayed(r, 400L)
+                    repeatHandler.postDelayed(r, REPEAT_INITIAL_MS)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val up = backspaceDownY - event.y
@@ -792,7 +831,7 @@ class MinimalKeyboardView @JvmOverloads constructor(
         repeatHandler.postDelayed({
             popup.dismiss()
             if (swipePopup == popup) swipePopup = null
-        }, 650L)
+        }, SWIPE_HINT_DISMISS_MS)
     }
 
     private fun stopRepeat() {

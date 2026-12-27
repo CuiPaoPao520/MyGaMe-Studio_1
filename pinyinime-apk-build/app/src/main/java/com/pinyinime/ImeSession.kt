@@ -169,6 +169,13 @@ class ImeSession(
             for (e in lex.lookup(plans, 200)) {
                 if (seen.add(e.word)) merged.add(e)
             }
+            // 阶段十八：精确候选不足时才启用拼写纠错（错按邻键/漏字母/平翘舌混淆），
+            // 保证正常输入不被纠错候选干扰；纠错候选降权，排在精确结果之后。
+            if (merged.size < 3) {
+                for (e in FuzzyCorrector.correct(lex, splitter, plans, buffer)) {
+                    if (seen.add(e.word)) merged.add(e)
+                }
+            }
             for (e in Composer.compose(lex, plans)) {
                 if (seen.add(e.word)) merged.add(e)
             }
