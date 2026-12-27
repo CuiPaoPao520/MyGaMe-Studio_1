@@ -68,6 +68,15 @@ import kotlin.collections.LinkedHashMap
  *     的方案只扫一次分片前缀索引，方案数再多也不会重复二分与堆排序。
  *  4. releaseShardRequest() 由任务包装层在 finally 里归还配额，异常也不漏计数。
  *  ③ 合并规则（方案优先 / 跨方案拼接去重）一字未改。
+ *
+ * 【阶段二十八 · 修复 sticky 过渡态把分片加载请求一起砍掉的回归】
+ *  阶段二十七的候选保持（sticky candidates）在分片未就绪时不再调用
+ *  lex.lookup()，而 requestShard() 原本只在 readyShard()（由 lookup→matchPlan）
+ *  里触发。结果：冷启动打一个不在预热的字母（如 qiu 的 q）时，过渡态**永远
+ *  发不出 q 分片加载请求**，候选栏一直空 —— 真机截图「qiu 有拼音串但无候选词」
+ *  就是这个回归。修复：暴露 requestShardFor(prefix) 供会话层在过渡态显式触发；
+ *  再加 @Volatile activeLetter 保护「当前正在输入的分片」不被 LRU 动态槽淘汰，
+ *  避免连续切首字母时刚加载的分片被挤掉、造成二次空窗。
  */
 
 /** 词条：与桌面 core.lexicon.Entry 一一对应。 */
@@ -112,6 +121,11 @@ class Lexicon private constructor(
     private val requested = ConcurrentHashMap.newKeySet<String>()
     /** 阶段二十五：动态分片请求的原子配额，取代 requested.size 的竞态检查。 */
     private val pending = AtomicInteger(0)
+    /**
+     * 阶段二十八：当前正在输入的分片首字母。CAS 淘汰动态槽时跳过它，
+     * 保证「正在打 qiu」时 q 分片不会被别的首字母分片挤出常驻集合。
+     */
+    @Volatile var activeLetter: Char? = null
 
     /**
      * 阶段二十五：不可变快照的原子引用。UI 线程只读 get()（零锁）；
@@ -218,7 +232,9 @@ class Lexicon private constructor(
             val old = snapshotRef.get()
             val next = LinkedHashMap(old.shards)
             // pinned 常驻；动态槽满时只淘汰最旧的动态片，避免高频首字母反复重加载
-            val dynamic = next.keys.filter { it !in old.pinned }.toList()
+            // 阶段二十八：活跃分片（当前输入首字母）不参与淘汰，最多多驻留 1 片
+            val active = activeLetter?.toString()
+            val dynamic = next.keys.filter { it !in old.pinned && it != active }.toList()
             if (!next.containsKey(name) &&
                 dynamic.size >= MAX_RESIDENT_SHARDS - old.pinned.size && dynamic.isNotEmpty()
             ) {
@@ -257,6 +273,21 @@ class Lexicon private constructor(
     /** 阶段二十五：任务包装层 finally 归还配额（prefetch 不占配额，也不调它）。 */
     fun releaseShardRequest() {
         pending.decrementAndGet()
+    }
+
+    /**
+     * 阶段二十八：供会话层在 sticky 过渡态显式触发该首字母分片的后台加载请求。
+     * 返回 true 表示分片已常驻（调用方可以直接走完整查表链路）；false 表示已提交
+     * 高优加载请求或配额已满，调用方应继续沿用上一帧候选，等待就绪回调补齐。
+     * 绝不解析 assets、绝不阻塞调用线程。
+     */
+    fun requestShardFor(prefix: String): Boolean {
+        if (shardContext == null) return true          // 单文件词库无需分片
+        val c = prefix.firstOrNull()?.lowercaseChar() ?: return false
+        if (c !in 'a'..'z') return false
+        if (snapshot.shards.containsKey(c.toString())) return true
+        requestShard(c)
+        return false
     }
 
     /**
