@@ -16,6 +16,9 @@ import android.widget.Toast
  * 写入 SharedPreferences("pinyinime_prefs")；ImeService 在 onStartInputView /
  * onCreateCandidatesView 时读取并热更新（applyConfig 注入键盘反馈）。
  *
+ * 阶段二十三新增：输入记忆开关 + 「清空输入记忆」显式入口，
+ * 与剪贴板页目录卡片的「× 单条删除/遗忘」形成两级删除粒度。
+ *
  * 阶段十四新增：
  *  - 按键音：走 AudioManager 系统标准音效，不引资源文件，默认关（对齐微信）；
  *  - 按键振动：performHapticFeedback 跟随系统触觉总开关，默认开；
@@ -80,6 +83,17 @@ class SettingsActivity : Activity() {
             isChecked = prefs.getBoolean(ImeService.KEY_TRADITIONAL_MODE, false)
         }
 
+        val memoryBox = CheckBox(this).apply {
+            text = "输入记忆（越用越准、自造词扩充、上下文接龙）"
+            isChecked = prefs.getBoolean(ImeService.KEY_INPUT_MEMORY, true)
+        }
+        // 阶段二十三：显式清空全部输入记忆（与剪贴板「× 单条删除」区分）
+        val clearMemoryButton = Button(this).apply { text = "清空输入记忆" }
+        clearMemoryButton.setOnClickListener {
+            InputMemory(this).clear()
+            Toast.makeText(this, "输入记忆已清空", Toast.LENGTH_SHORT).show()
+        }
+
         val saveButton = Button(this).apply { text = "保存" }
 
         saveButton.setOnClickListener {
@@ -97,6 +111,7 @@ class SettingsActivity : Activity() {
                 .putBoolean(ImeService.KEY_DOUBLE_SPACE_PERIOD, periodBox.isChecked)
                 .putBoolean(ImeService.KEY_KEY_FACE_UPPER, upperFaceBox.isChecked)
                 .putBoolean(ImeService.KEY_TRADITIONAL_MODE, traditionalBox.isChecked)
+                .putBoolean(ImeService.KEY_INPUT_MEMORY, memoryBox.isChecked)
                 .apply()
             Toast.makeText(this, "已保存，切换一次输入法即可生效", Toast.LENGTH_SHORT).show()
             finish()
@@ -113,6 +128,8 @@ class SettingsActivity : Activity() {
         root.addView(periodBox)
         root.addView(upperFaceBox)
         root.addView(traditionalBox)
+        root.addView(memoryBox)
+        root.addView(clearMemoryButton)
         root.addView(saveButton)
         setContentView(root)
     }
