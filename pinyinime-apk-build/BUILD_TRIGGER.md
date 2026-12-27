@@ -1,1 +1,1 @@
-v1.1.9 build trigger
+v1.2.0 build trigger
