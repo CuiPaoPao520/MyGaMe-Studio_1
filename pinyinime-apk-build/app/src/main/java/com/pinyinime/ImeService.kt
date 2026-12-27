@@ -67,6 +67,16 @@ import android.widget.Toast
  * 键盘功能行复刻 123 / 😀 / ，/ 空格(麦克风) / 中英 / 确定，
  * 中文态键面大写 + 「词」键、英文态保留 ⇧ Shift。总高仍恒定 56dp + 4 行。
  *
+ * 【阶段十 · v1.0.4 质量打磨】不堆词库规模，修真实质量隐患：
+ *  - Lexicon.matchPlan 由「字典序截断」改为「全部命中按词频取 topN」，
+ *    杜绝宽前缀下字典序靠后的高频词被漏掉；
+ *  - UserLexicon 内存缓存、ImeSession 缓存 allWords，去掉每按键的
+ *    prefs.all 读取与全量候选 map；
+ *  - onStartInputView 非 restarting 时清残留 composing，输入框不串台；
+ *  - onKeyDown 支持物理键盘 1-9 选词 / DEL 删缓存；
+ *  - Lexicon.load 增加单行损坏防御，坏行跳过不拖垮整库。
+ * 核心算法、③ 合并规则、窗口高度约束均不变。
+ *
  * 配置（候选数、字号）走 SharedPreferences，由 SettingsActivity 写入。
  * 【沙盒不可验证，需本地 Android Studio 验证】
  */
@@ -206,10 +216,40 @@ class ImeService : InputMethodService() {
         super.onStartInputView(info, restarting)
         editorInfo = info ?: editorInfo
         applyConfig()
+        // 阶段十 · 质量修复：切换到新输入框时清掉上一输入框残留的拼音缓存与
+        // composing 文本，避免「在 A 框打到一半、点 B 框后拼音串台」。
+        // restarting=true（同一输入框配置变化）时保留正在输入的内容。
+        if (!restarting) {
+            session.reset()
+            currentInputConnection?.setComposingText("", 1)
+        }
         ensureLexiconLoaded()                 // 约束 3：懒加载，非 onCreate
         keyboard?.setEnterLabel(editorActionLabel(editorInfo))
         if (chineseMode) session.activate() else session.cancel()
         applyComposingAndRender(session.state())
+    }
+
+    /**
+     * 阶段十 · 完整性：外接蓝牙/物理键盘（或模拟器硬键盘）时，数字 1-9
+     * 直接选当前页候选、DEL 删拼音缓存，与桌面端「数字选词」语义一致。
+     * 只在中文编辑态 + 有候选时拦截 1-9；其余键交回框架，不破坏透传。
+     */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (chineseMode && session.state().buffer.isNotEmpty()) {
+            if (keyCode in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9) {
+                val idx = keyCode - KeyEvent.KEYCODE_1
+                val st = session.state()
+                if (idx < st.candidates.size) {
+                    applyComposingAndRender(session.select(idx))
+                    return true
+                }
+            }
+            if (keyCode == KeyEvent.KEYCODE_DEL) {
+                applyComposingAndRender(session.backspace())
+                return true
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     override fun onWindowShown() {

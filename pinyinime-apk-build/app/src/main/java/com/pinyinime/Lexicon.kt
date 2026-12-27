@@ -17,11 +17,12 @@ import kotlin.collections.LinkedHashMap
  * 【约束 3 · 加载时机】本类只负责解析与索引，不自己决定何时加载；
  * 由 ImeService 在首次 onStartInputView 用后台线程调用 load()，
  * 加载完成前走降级（无候选但不崩溃）。
- * 【约束 4 / 阶段八】8 万条规模下仍同步查表，但 matchPlan 设
- * MAX_HITS_PER_PLAN 上限：前缀扫描到上限即停止、只排序这部分命中，
- * 使单次查表成本有 O(log n + MAX_HITS_PER_PLAN) 上界，宽前缀
- * （如单字母 "a"）不会把 UI 线程拖慢。真正接 10 万以上词库时
- * 仍需把 split/lookup 移到后台，UI 线程只做 render。
+ * 【约束 4 / 阶段十】12 万条规模下仍同步查表：前缀扫描收集全部命中后
+ * 按词频排序、取 MAX_HITS_PER_PLAN=240 条，成本上界为
+ * O(log n + 命中数·log 命中数 + 240)，且**保证不漏高频词**。
+ * 旧版按字典序截断会漏掉字典序靠后的高频词（阶段十已修）。
+ * 词库继续扩到更大规模时，仍需把 split/lookup 移到后台，
+ * UI 线程只做 render（见 ImeService 约束 4 注释）。
  */
 
 /** 词条：与桌面 core.lexicon.Entry 一一对应。 */
@@ -71,6 +72,9 @@ class Lexicon(private val entries: List<Entry>) {
                     val parts = line.split(Regex("\\s+"))
                     if (parts.size != 3) continue
                     val freq = parts[2].toIntOrNull() ?: continue
+                    // 阶段十：单行损坏不应拖垮整个词库，跳过非法行继续加载
+                    if (freq < 0 || parts[0].isEmpty() || parts[1].isEmpty()) continue
+                    if (parts[0].split("/").any { it.isEmpty() }) continue
                     entries.add(Entry(parts[0], parts[1], freq))
                 }
             }
@@ -125,9 +129,14 @@ class Lexicon(private val entries: List<Entry>) {
                 continue
             }
             index[key]?.let { hits.addAll(it) }
-            if (hits.size >= MAX_HITS_PER_PLAN) break   // 阶段八：宽前缀成本上界
             k++
         }
+        // 【阶段十 · 质量修复】旧实现按 sortedKeys 字典序扫到 240 条就 break，
+        // 字典序靠后的高频词会被永久漏掉（如宽前缀 "a" 下 "ai/..." 之后的高频词），
+        // 直接表现为「明明词库里有却打不出来」。改为收集全部命中、按词频降序
+        // 取 topN：候选质量由 freq 决定，与字典序无关。12 万词库下最宽前缀
+        // 命中量为千级，一次排序约 1-3ms，仍在 UI 线程同步查表预算内；
+        // 词库若继续扩到 10 万以上高频宽前缀，需按类注释把 lookup 移后台。
         hits.sortWith(compareBy<Entry>({ -it.freq }, { it.word }))
         return if (hits.size > MAX_HITS_PER_PLAN) hits.take(MAX_HITS_PER_PLAN) else hits
     }

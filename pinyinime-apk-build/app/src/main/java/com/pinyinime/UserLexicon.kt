@@ -10,8 +10,11 @@ import android.content.Context
  * 但 Android 端不存拼音串：只在会话层给已选过的词加权提权，
  * **不改词库文件、不改 Lexicon.lookup 的 ③ 合并规则、不改切分结果**。
  *
- * 数据极小（用户实际选过的词量级），snapshot() 在每次 refreshCandidates
- * 读取一次内存 Map；record() 用 apply() 异步落盘，不阻塞 UI 线程。
+ * 【阶段十 · 性能修复】旧版 snapshot() 每次按键都读 prefs.all 并新建
+ * HashMap（refreshCandidates 每键一次），属于无谓的主线程开销。改为
+ * 构造时一次性载入内存 cache，record() 同步更新内存 + apply() 异步落盘，
+ * snapshot() 直接返回内存 Map（约定只读，会话层仅用于 boostByUserFreq）。
+ * 数据极小（用户实际选过的词量级），不需要三级缓存或后台线程。
  * 纯平台 API，零第三方库。【沙盒不可验证，需本地 Android Studio 验证】
  */
 class UserLexicon(context: Context) {
@@ -24,25 +27,34 @@ class UserLexicon(context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    /** 全部用户词频的只读快照；key 非法的历史数据一律跳过。 */
-    fun snapshot(): Map<String, Int> {
-        val out = HashMap<String, Int>()
+    /** 内存快照：构造时载入一次，之后与磁盘保持同步。 */
+    private val cache = HashMap<String, Int>()
+
+    init {
         for ((key, value) in prefs.all) {
-            if (key.isEmpty() || value !is Int) continue
-            if (value > 0) out[key] = value
+            if (key.isEmpty() || value !is Int || value <= 0) continue
+            cache[key] = value
         }
-        return out
     }
 
-    /** 选词上屏后调用：同词累加、钳制上限、异步落盘。 */
+    /** 全部用户词频的只读快照（约定调用方不修改返回值）。O(1)。 */
+    fun snapshot(): Map<String, Int> = cache
+
+    /** 选词上屏后调用：同词累加、钳制上限、内存即时生效 + 异步落盘。 */
     fun record(word: String) {
         if (word.isEmpty()) return
-        val cur = prefs.getInt(word, 0)
-        prefs.edit().putInt(word, minOf(MAX_FREQ, cur + GAIN)).apply()
+        val cur = cache[word] ?: 0
+        val next = minOf(MAX_FREQ, cur + GAIN)
+        cache[word] = next
+        prefs.edit().putInt(word, next).apply()
     }
 
     /** 清空用户词频（供设置页/后续扩展调用）。 */
     fun clear() {
+        cache.clear()
         prefs.edit().clear().apply()
     }
+
+    /** 已学习的词条数，供引导页/诊断展示。 */
+    fun size(): Int = cache.size
 }

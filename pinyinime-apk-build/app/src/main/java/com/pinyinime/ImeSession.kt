@@ -54,7 +54,17 @@ class ImeSession(
     private var composing = false
     /** 阶段七：与 buffer 同步的分音节显示串，仅渲染用，不参与切分。 */
     private var displayPinyin = ""
+    /**
+     * 阶段十：cands 的赋值统一走 setter 同步 allWords，避免 state() 每次按键
+     * 都把全量候选 map 一遍（旧版已由 lookup(200) 限规模，但仍是无谓分配）。
+     */
     private var cands: List<Entry> = emptyList()
+        set(value) {
+            field = value
+            allWords = value.map { it.word }
+        }
+    /** 与 cands 同步的全量词表，供 ∨ 展开态渲染，结构复用不重复构造。 */
+    private var allWords: List<String> = emptyList()
     private var page = 0
     private var highlight = 0
 
@@ -130,14 +140,15 @@ class ImeSession(
             cands.subList(start, minOf(start + pageSize, cands.size)).map { it.word }
         else emptyList()
         return SessionState(buffer, composing, words, page, count, highlight,
-            displayPinyin, cands.map { it.word })
+            displayPinyin, allWords)
     }
 
     val pageCount: Int
         get() = (cands.size + pageSize - 1) / pageSize
 
+    /** 阶段十：复用 allWords 缓存，避免每次访问都重建全量词表。 */
     val allCandidates: List<String>
-        get() = cands.map { it.word }
+        get() = allWords
 
     /**
      * 按 buffer 重新切分 + 双索引前缀匹配 + 词频排序 + 组句/单字降级，重置页与高亮。
