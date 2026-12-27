@@ -89,6 +89,11 @@ class CandidateBar @JvmOverloads constructor(
     var onSwitchKeyboard: (() -> Unit)? = null
     /** 阶段十六：候选行空闲态的常用标点快捷条，点击直接上屏。 */
     var onQuickText: ((String) -> Unit)? = null
+    /** 阶段二十一：文字整理面板、语音转文字、键盘模式面板、繁简转换。 */
+    var onTextTools: (() -> Unit)? = null
+    var onVoiceToText: (() -> Unit)? = null
+    var onKeyboardMode: (() -> Unit)? = null
+    var onToggleTraditional: (() -> Unit)? = null
 
     private val pinyinLabel = TextView(context)
     /** 顶部 44dp 复合层：输入拼音时显示拼音行，空闲时显示圆形工具栏。 */
@@ -232,17 +237,17 @@ class CandidateBar @JvmOverloads constructor(
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        // 阶段十七：1:1 复刻截图的 8 枚**线性图标**（不再是 emoji/文字），
-        // 顺序与截图一致：＋ / 剪贴板 / 图片 / 文A / 键盘 / 立方体 / 手势 / ∨。
-        // 每个仍绑定真实交互；没有实现的功能映射到最接近的已有能力，不放假按钮。
+        // 阶段二十一：按真机截图重排 8 枚线性图标，顺序为
+        // ＋(设置) / 文字整理 / 语音转文字 / emoji / 键盘模式 / 繁简 / 剪贴板 / 收起。
+        // 每项都有真实交互；未实现的键盘布局由模式面板明确提示，不放假按钮。
         val tools = listOf(
             Triple("PLUS", "输入法设置", { onOpenSettings?.invoke() }),
+            Triple("SPARKLE", "文字整理", { onTextTools?.invoke() }),
+            Triple("MIC", "语音转文字", { onVoiceToText?.invoke() }),
+            Triple("EMOJI", "emoji 表情", { onOpenEmoji?.invoke() }),
+            Triple("KEYBOARD", "键盘模式切换", { onKeyboardMode?.invoke() }),
+            Triple("TRAD", "繁简转换", { onToggleTraditional?.invoke() }),
             Triple("CLIPBOARD", "剪贴板", { onOpenClipboard?.invoke() }),
-            Triple("IMAGE", "表情与图片符号", { onOpenEmoji?.invoke() }),
-            Triple("TRANSLATE", "中英切换", { onToggleChinese?.invoke() }),
-            Triple("KEYBOARD", "切换输入法", { onSwitchKeyboard?.invoke() }),
-            Triple("CUBE", "更多符号页", { onOpenMoreSymbols?.invoke() }),
-            Triple("GESTURE", "符号数字页", { onOpenSymbols?.invoke() }),
             Triple("CHEVRON", "收起键盘", { onHide?.invoke() })
         )
         for ((kindName, desc, action) in tools) {
@@ -321,7 +326,8 @@ class CandidateBar @JvmOverloads constructor(
     fun setActiveTool(kindName: String?) {
         activeTool = kindName
         for ((name, icon) in toolIcons) {
-            val tint = if (name == kindName || (name == "PLUS" && kindName == null))
+            // 阶段二十一：＋ 品牌标恒定微信绿；其余按当前状态高亮
+            val tint = if (name == "PLUS" || name == kindName)
                 Color.parseColor(COLOR_FIRST) else Color.parseColor(COLOR_TEXT)
             icon.setImageDrawable(ImeIcons.drawable(ImeIcons.Kind.valueOf(name), tint))
         }
