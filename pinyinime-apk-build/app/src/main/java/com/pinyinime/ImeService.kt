@@ -12,6 +12,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Toast
 import java.util.concurrent.Executors
@@ -133,6 +134,8 @@ class ImeService : InputMethodService() {
         const val KEY_DOUBLE_SPACE_PERIOD = "double_space_period"
         /** 阶段十七：1:1 复刻的大写键面开关，默认 true（截图风格）。 */
         const val KEY_KEY_FACE_UPPER = "key_face_upper"
+        /** 阶段二十一：繁体输出开关，由工具栏「繁」与设置页共同写入。 */
+        const val KEY_TRADITIONAL_MODE = "traditional_mode"
         private const val ASSET = "lexicon.txt"
         /** 阶段十八：上滑清空分批删除的单批字符数与最大轮数（小 IPC、不卡重写）。 */
         private const val CLEAR_CHUNK = 2048
@@ -165,10 +168,16 @@ class ImeService : InputMethodService() {
     private var keyboard: MinimalKeyboardView? = null
     /** 阶段五：候选栏 + 键盘的共用根容器，二者处于同一个 InputView 窗口。 */
     private var inputRoot: LinearLayout? = null
+    /** 阶段二十一：键盘与两个工具面板共用的等高层，只切 visibility 不改窗口高度。 */
+    private var panelFrame: FrameLayout? = null
+    private var keyboardModePanel: KeyboardModePanel? = null
+    private var textToolsPanel: TextToolsPanel? = null
     private lateinit var session: ImeSession
 
     /** 中文拼音模式（true）/ 英文直出模式（false），与键盘上的「中/英」键同步。 */
     private var chineseMode = true
+    /** 阶段二十一：繁体输出（工具栏「繁」切换，持久化，只影响上屏文本）。 */
+    private var traditionalMode = false
     private var editorInfo: EditorInfo? = null
     /** 阶段十四：中文态双击空格出句号的时间戳；其它路径一律复位避免误判。 */
     private var lastSpaceMs = 0L
@@ -180,11 +189,13 @@ class ImeService : InputMethodService() {
         clipboard = ClipboardBoard(this)
         clipboard.start { mainHandler.post { keyboard?.refreshClipboard() } }
         chineseMode = prefs.getBoolean(KEY_CHINESE_MODE, true)  // 阶段八：记住上次中/英
+        traditionalMode = prefs.getBoolean(KEY_TRADITIONAL_MODE, false)  // 阶段二十一
         session = ImeSession(
             lexiconProvider = { if (lexiconLoaded) loadedLexicon else null },
             onCommit = { word ->
-                // 约束 1：commitText(word, 1) 替换 setComposingText 建立的 composing 区域
-                currentInputConnection?.commitText(word, 1)
+                // 约束 1：commitText(word, 1) 替换 setComposingText 建立的 composing 区域；
+                // 阶段二十一：繁体模式下先做逐字转换，候选生成与词库完全不动。
+                currentInputConnection?.commitText(maybeTraditional(word), 1)
             },
             userFreqProvider = { userLex.snapshot() },
             onWordSelected = { word -> userLex.record(word) }
@@ -236,6 +247,11 @@ class ImeService : InputMethodService() {
                 onOpenMoreSymbols = { this@ImeService.keyboard?.openMorePage() }
                 onSwitchKeyboard = { this@ImeService.onSwitchKeyboard() }
                 onQuickText = { text -> this@ImeService.onText(text) }
+                // 阶段二十一：文字整理 / 语音转文字 / 键盘模式 / 繁简转换
+                onTextTools = { this@ImeService.showTextToolsPanel() }
+                onVoiceToText = { this@ImeService.startVoiceInput() }
+                onKeyboardMode = { this@ImeService.showKeyboardModePanel() }
+                onToggleTraditional = { this@ImeService.toggleTraditionalMode() }
                 render(session.state())       // 创建即渲染，避免空白栏
             }
         }
@@ -268,16 +284,41 @@ class ImeService : InputMethodService() {
             // WRAP_CONTENT（阶段十六 4 行 × 54dp + padding）。顶部复合层只切 visibility，
             // 不随「有无候选 / 展开态 / 工具栏」变化，输入框不会被二次挤没。
             val barHeight = (80 * resources.displayMetrics.density + 0.5f).toInt()
+            // 阶段二十一：键盘区固定高度 = 4 行 × 58dp + 上下 padding(7+8)，
+            // 两个工具面板同高叠在 FrameLayout 内，切换面板绝不改变窗口总高。
+            val keysHeight = (4 * 58 + 7 + 8) * resources.displayMetrics.density + 0.5f
+            val frame = FrameLayout(this)
+            frame.addView(keyboard, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT))
+            keyboardModePanel = KeyboardModePanel(
+                this,
+                onClose = { hideToolPanels() },
+                onMode = { name -> onModeRequested(name) },
+                onManage = { openSettings(); hideToolPanels() }
+            ).apply { visibility = View.GONE }
+            textToolsPanel = TextToolsPanel(
+                this,
+                onClose = { hideToolPanels() },
+                onAction = { action -> performTextAction(action) }
+            ).apply { visibility = View.GONE }
+            frame.addView(keyboardModePanel, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT))
+            frame.addView(textToolsPanel, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT))
+            panelFrame = frame
             inputRoot = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setBackgroundColor(Color.parseColor("#E8EAF1"))
                 addView(candidateBar, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, barHeight))
-                addView(keyboard, LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT))
+                addView(frame, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, keysHeight.toInt()))
             }
             applyConfig()
+            syncActiveTool("LETTERS")
         }
     }
 
@@ -308,6 +349,7 @@ class ImeService : InputMethodService() {
         super.onStartInputView(info, restarting)
         editorInfo = info ?: editorInfo
         applyConfig()
+        hideToolPanels()                 // 阶段二十一：切换输入框不残留工具面板
         // 阶段十二：键盘已可见（IME 前台），此时读剪贴板合规，
         // 把用户刚在别处复制的文本并入历史；若正停留在剪贴板页即时刷新。
         clipboard.capture()
@@ -375,6 +417,7 @@ class ImeService : InputMethodService() {
         // 收起键盘：清 composing 并退出编辑态，不留残留下划线拼音
         currentInputConnection?.setComposingText("", 1)
         session.deactivate()
+        hideToolPanels()                 // 阶段二十一：收起键盘时面板一并收起
         super.onFinishInputView(finishingInput)
     }
 
@@ -426,7 +469,7 @@ class ImeService : InputMethodService() {
     /** 符号/数字/长按扩展字符：先把未上屏的拼音原样提交，再送符号。 */
     private fun onText(text: String) {
         if (chineseMode && session.state().buffer.isNotEmpty()) commitRawBuffer()
-        currentInputConnection?.commitText(text, 1)
+        currentInputConnection?.commitText(maybeTraditional(text), 1)
     }
 
     /**
@@ -601,7 +644,7 @@ class ImeService : InputMethodService() {
     private fun commitRawBuffer() {
         val buf = session.state().buffer
         if (buf.isNotEmpty()) {
-            currentInputConnection?.commitText(buf, 1)
+            currentInputConnection?.commitText(maybeTraditional(buf), 1)
             applyComposingAndRender(session.reset())
         }
     }
@@ -626,10 +669,9 @@ class ImeService : InputMethodService() {
      * LETTERS 页空闲时高亮品牌 ＋；英文模式优先高亮「文A」提示可切回中文。
      */
     private fun syncActiveTool(page: String) {
+        // 阶段二十一：工具栏已重排，状态高亮只落在真实存在的圆标上
         val tool = when {
-            !chineseMode -> "TRANSLATE"
-            page == "SYMBOLS" -> "GESTURE"
-            page == "MORE" -> "CUBE"
+            traditionalMode -> "TRAD"
             page == "CLIPBOARD" -> "CLIPBOARD"
             else -> "PLUS"
         }
@@ -667,8 +709,88 @@ class ImeService : InputMethodService() {
         }
         session.reset()
         ic.setComposingText("", 1)
-        ic.commitText(clean, 1)
+        ic.commitText(maybeTraditional(clean), 1)
         applyComposingAndRender(session.state())
+    }
+
+    // ---------- 阶段二十一：工具栏新入口（文字整理 / 键盘模式 / 繁简） ----------
+
+    /** 上屏前统一做繁体转换；简体模式直接返回原串，英文/标点不受影响。 */
+    private fun maybeTraditional(text: String): String =
+        if (traditionalMode) TraditionalConverter.convert(text) else text
+
+    /** 「繁」圆标：持久化开关 + 状态高亮 + 明确提示，不改词库与候选生成。 */
+    private fun toggleTraditionalMode() {
+        traditionalMode = !traditionalMode
+        prefs.edit().putBoolean(KEY_TRADITIONAL_MODE, traditionalMode).apply()
+        Toast.makeText(this,
+            if (traditionalMode) "已开启繁体输出" else "已恢复简体输出",
+            Toast.LENGTH_SHORT).show()
+        syncActiveTool("LETTERS")
+    }
+
+    private fun showKeyboardModePanel() {
+        hideToolPanels()
+        keyboardModePanel?.visibility = View.VISIBLE
+        candidateBar?.setActiveTool("KEYBOARD")
+    }
+
+    private fun showTextToolsPanel() {
+        // 面板弹出前清空拼音缓存，避免文字整理动作与 composing 区域冲突
+        session.reset()
+        currentInputConnection?.setComposingText("", 1)
+        applyComposingAndRender(session.state())
+        hideToolPanels()
+        textToolsPanel?.visibility = View.VISIBLE
+        candidateBar?.setActiveTool("SPARKLE")
+    }
+
+    private fun hideToolPanels() {
+        keyboardModePanel?.visibility = View.GONE
+        textToolsPanel?.visibility = View.GONE
+        syncActiveTool("LETTERS")
+    }
+
+    /** 模式面板：当前仅全键盘拼音可用，其余明确提示并保持当前模式（非假按钮）。 */
+    private fun onModeRequested(name: String) {
+        if (name == KeyboardModePanel.ACTIVE_MODE) {
+            hideToolPanels()
+            return
+        }
+        Toast.makeText(this, "$name 暂未开放，当前使用全键盘拼音", Toast.LENGTH_SHORT).show()
+        hideToolPanels()
+    }
+
+    /** 文字整理：六项全部落到真实的 InputConnection / 剪贴板操作。 */
+    private fun performTextAction(action: String) {
+        val ic = currentInputConnection
+        if (ic == null) {
+            Toast.makeText(this, "当前没有可编辑的输入框", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            when (action) {
+                "全选" -> ic.performContextMenuAction(android.R.id.selectAll)
+                "复制" -> ic.performContextMenuAction(android.R.id.copy)
+                "剪切" -> ic.performContextMenuAction(android.R.id.cut)
+                "粘贴" -> {
+                    if (!ic.performContextMenuAction(android.R.id.paste)) {
+                        val text = clipboard.history().firstOrNull()
+                        if (text.isNullOrEmpty()) {
+                            Toast.makeText(this, "剪贴板暂无内容", Toast.LENGTH_SHORT).show()
+                        } else {
+                            ic.commitText(maybeTraditional(text), 1)
+                        }
+                    }
+                }
+                "清空" -> onClearAllInput()
+                "换行" -> ic.commitText("\n", 1)
+            }
+        } catch (e: Exception) {
+            Log.d("PinyinIME", "文字整理操作失败: ${e.message}")
+            Toast.makeText(this, "该输入框不支持此操作", Toast.LENGTH_SHORT).show()
+        }
+        hideToolPanels()
     }
 
     /** 阶段十五：工具栏 ＋ 打开设置页；从 IME 起 Activity 需 NEW_TASK，失败只记日志。 */
