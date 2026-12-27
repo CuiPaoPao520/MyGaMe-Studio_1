@@ -12,6 +12,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -53,6 +54,11 @@ import android.widget.TextView
  * ⌨输入法选择，仍是全部真实交互、无假按钮）；下段 36dp 候选行改
  * 「候选横滑 / 常用标点快捷条」复合层：空闲时显示 ，。？！、：；… 八个可点标点，
  * 输入拼音时显示候选，同容器切 visibility，总高 80dp 恒定。
+ *
+ * 【阶段十七 · 1:1 复刻】8 枚圆标改用 `ImeIcons` 自绘线性图标
+ * （＋/剪贴板/图片/文A/键盘/立方体/手势/∨），顺序与截图完全一致，
+ * 直径 36→40dp；仍是每个入口都有真实交互、不放假按钮。
+ * 80dp 总高、两层复合切换、不改窗口高度等约束全部保持。
  *
  * 只渲染 SessionState 快照，不算候选；点击回调交给 ImeSession 处理。
  * 字号/候选数仍由 SharedPreferences 经 applyConfig 热更新。
@@ -129,7 +135,7 @@ class CandidateBar @JvmOverloads constructor(
         private const val BAR_HEIGHT_DP = 80
         private const val PINYIN_ROW_DP = 44
         private const val CANDIDATE_ROW_DP = 36
-        private const val TOOL_ICON_DP = 36
+        private const val TOOL_ICON_DP = 40
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
@@ -223,31 +229,33 @@ class CandidateBar @JvmOverloads constructor(
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        // 阶段十七：1:1 复刻截图的 8 枚**线性图标**（不再是 emoji/文字），
+        // 顺序与截图一致：＋ / 剪贴板 / 图片 / 文A / 键盘 / 立方体 / 手势 / ∨。
+        // 每个仍绑定真实交互；没有实现的功能映射到最接近的已有能力，不放假按钮。
         val tools = listOf(
-            Triple("＋", "输入法设置", { onOpenSettings?.invoke() }),
-            Triple("📋", "剪贴板", { onOpenClipboard?.invoke() }),
-            Triple("😀", "表情", { onOpenEmoji?.invoke() }),
-            Triple("123", "符号数字页", { onOpenSymbols?.invoke() }),
-            Triple("⋯", "更多符号页", { onOpenMoreSymbols?.invoke() }),
-            Triple("⌨", "切换输入法", { onSwitchKeyboard?.invoke() }),
-            Triple("文A", "中英切换", { onToggleChinese?.invoke() }),
-            Triple("∨", "收起键盘", { onHide?.invoke() })
+            Triple("PLUS", "输入法设置", { onOpenSettings?.invoke() }),
+            Triple("CLIPBOARD", "剪贴板", { onOpenClipboard?.invoke() }),
+            Triple("IMAGE", "表情与图片符号", { onOpenEmoji?.invoke() }),
+            Triple("TRANSLATE", "中英切换", { onToggleChinese?.invoke() }),
+            Triple("KEYBOARD", "切换输入法", { onSwitchKeyboard?.invoke() }),
+            Triple("CUBE", "更多符号页", { onOpenMoreSymbols?.invoke() }),
+            Triple("GESTURE", "符号数字页", { onOpenSymbols?.invoke() }),
+            Triple("CHEVRON", "收起键盘", { onHide?.invoke() })
         )
-        for ((glyph, desc, action) in tools) {
+        for ((kindName, desc, action) in tools) {
             val cell = LinearLayout(context).apply {
                 gravity = Gravity.CENTER
                 layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f)
             }
-            val icon = TextView(context).apply {
-                text = glyph
-                textSize = if (glyph == "文A" || glyph == "123") 13f
-                           else if (glyph == "⋯" || glyph == "⌨") 16f
-                           else 18f
-                gravity = Gravity.CENTER
+            val icon = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setPadding(dp(9), dp(9), dp(9), dp(9))
                 isClickable = true
                 isFocusable = false
                 contentDescription = desc
-                setTextColor(Color.parseColor(if (glyph == "＋") COLOR_FIRST else COLOR_TEXT))
+                val tint = if (kindName == "PLUS") Color.parseColor(COLOR_FIRST)
+                           else Color.parseColor(COLOR_TEXT)
+                setImageDrawable(ImeIcons.drawable(ImeIcons.Kind.valueOf(kindName), tint))
                 background = StateListDrawable().apply {
                     fun oval(color: String) = GradientDrawable().apply {
                         shape = GradientDrawable.OVAL

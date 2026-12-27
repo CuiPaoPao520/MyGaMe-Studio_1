@@ -70,6 +70,10 @@ class SettingsActivity : Activity() {
             text = "中文态双击空格出句号「。」"
             isChecked = prefs.getBoolean(ImeService.KEY_DOUBLE_SPACE_PERIOD, true)
         }
+        val upperFaceBox = CheckBox(this).apply {
+            text = "大写字母键面（截图风格，关闭则显示小写）"
+            isChecked = prefs.getBoolean(ImeService.KEY_KEY_FACE_UPPER, true)
+        }
 
         val saveButton = Button(this).apply { text = "保存" }
 
@@ -86,6 +90,7 @@ class SettingsActivity : Activity() {
                 .putBoolean(ImeService.KEY_KEY_SOUND, soundBox.isChecked)
                 .putBoolean(ImeService.KEY_KEY_HAPTIC, hapticBox.isChecked)
                 .putBoolean(ImeService.KEY_DOUBLE_SPACE_PERIOD, periodBox.isChecked)
+                .putBoolean(ImeService.KEY_KEY_FACE_UPPER, upperFaceBox.isChecked)
                 .apply()
             Toast.makeText(this, "已保存，切换一次输入法即可生效", Toast.LENGTH_SHORT).show()
             finish()
@@ -100,6 +105,7 @@ class SettingsActivity : Activity() {
         root.addView(soundBox)
         root.addView(hapticBox)
         root.addView(periodBox)
+        root.addView(upperFaceBox)
         root.addView(saveButton)
         setContentView(root)
     }

@@ -111,6 +111,11 @@ import android.widget.Toast
  * 均复用已有能力）；候选行空闲态改「常用标点快捷条」复合层，快捷标点走 onText；
  * 键盘行高 50→54dp、圆角 11dp。80dp 候选栏 + 4 行键盘的高度仍一次性恒定。
  *
+ * 【阶段十七 · v1.1.1 1:1 复刻截图】顶部 8 枚圆标换自绘线性图标、
+ * 键盘 Shift/退格/麦克风换自绘图标、字母键面默认大写 QWERTY、
+ * 「中/英」上下两行、逗号复合键「·/，」、行高 58dp；
+ * 新增设置开关 KEY_KEY_FACE_UPPER 可回退小写键面。80dp + 4 行高度仍恒定。
+ *
  * 配置（候选数、字号）走 SharedPreferences，由 SettingsActivity 写入。
  * 【沙盒不可验证，需本地 Android Studio 验证】
  */
@@ -125,6 +130,8 @@ class ImeService : InputMethodService() {
         const val KEY_KEY_SOUND = "key_sound"
         const val KEY_KEY_HAPTIC = "key_haptic"
         const val KEY_DOUBLE_SPACE_PERIOD = "double_space_period"
+        /** 阶段十七：1:1 复刻的大写键面开关，默认 true（截图风格）。 */
+        const val KEY_KEY_FACE_UPPER = "key_face_upper"
         private const val ASSET = "lexicon.txt"
     }
 
@@ -638,5 +645,7 @@ class ImeService : InputMethodService() {
             prefs.getBoolean(KEY_KEY_SOUND, false),
             prefs.getBoolean(KEY_KEY_HAPTIC, true)
         )
+        // 阶段十七：1:1 复刻默认大写键面，设置页可关回小写键面
+        keyboard?.setKeyFaceUpper(prefs.getBoolean(KEY_KEY_FACE_UPPER, true))
     }
 }
