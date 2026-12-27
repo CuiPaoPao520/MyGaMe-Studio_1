@@ -75,6 +75,11 @@ class SettingsActivity : Activity() {
             isChecked = prefs.getBoolean(ImeService.KEY_KEY_FACE_UPPER, true)
         }
 
+        val traditionalBox = CheckBox(this).apply {
+            text = "繁体输出（工具栏「繁」也可切换）"
+            isChecked = prefs.getBoolean(ImeService.KEY_TRADITIONAL_MODE, false)
+        }
+
         val saveButton = Button(this).apply { text = "保存" }
 
         saveButton.setOnClickListener {
@@ -91,6 +96,7 @@ class SettingsActivity : Activity() {
                 .putBoolean(ImeService.KEY_KEY_HAPTIC, hapticBox.isChecked)
                 .putBoolean(ImeService.KEY_DOUBLE_SPACE_PERIOD, periodBox.isChecked)
                 .putBoolean(ImeService.KEY_KEY_FACE_UPPER, upperFaceBox.isChecked)
+                .putBoolean(ImeService.KEY_TRADITIONAL_MODE, traditionalBox.isChecked)
                 .apply()
             Toast.makeText(this, "已保存，切换一次输入法即可生效", Toast.LENGTH_SHORT).show()
             finish()
@@ -106,6 +112,7 @@ class SettingsActivity : Activity() {
         root.addView(hapticBox)
         root.addView(periodBox)
         root.addView(upperFaceBox)
+        root.addView(traditionalBox)
         root.addView(saveButton)
         setContentView(root)
     }
