@@ -29,6 +29,13 @@ import java.util.concurrent.atomic.AtomicReference
  * 降级空结果；任何影响排序或分片状态的变化由 invalidateCandidateCache() 清掉。
  * 阶段二十五：缓存容器本身改 copy-on-write 无锁读，抗压高并发按键 + 后台刷新。
  *
+ * 【阶段二十六 · 候选词闪烁修复】refreshCandidates 末尾旧版无条件
+ * page=0 / highlight=0；而后台分片就绪、词库发布、去抖刷新都会调 session.refresh()，
+ * 于是用户翻到「2/5」或高亮第 3 候选时，一次后台回调就把候选打回第一页，
+ * 肉眼即「候选词闪烁/跳动」。现在区分「buffer 真变化」与「同 buffer 补刷新」：
+ * 前者重置页/高亮，后者**原样保留**并只做边界钳制（候选数变少时不越界）。
+ * pageSize 变化视为配置变更，显式强制回到第一页。
+ *
  * 【阶段二十三 · 输入记忆】memoryProvider / onWordLearned 两个可选注入：
  * 选词上屏前把 (词, 当前拼音) 交给 InputMemory 学习；查表末尾由
  * InputMemory.adapt 做「自造词追加 + 拼音习惯/上下文接龙稳定提权」。
@@ -63,9 +70,21 @@ class ImeSession(
     private val onWordLearned: (String, String) -> Unit = { _, _ -> }
 ) {
     /** 候选数，由设置界面热更新。 */
+    /**
+     * 阶段二十六：记录上次查表时的 buffer，用于区分「输入变化」与「后台补刷新」。
+     * 声明在 pageSize 之前，保证 setter 调用时已初始化。
+     */
+    private var lastCandidateBuffer = ""
+
     var pageSize: Int = 5
         set(value) {
-            field = if (value in 1..9) value else 5
+            val next = if (value in 1..9) value else 5
+            if (next == field) return
+            field = next
+            // 配置变更显式视为一次「变化」，回到第一页且下次 refresh 不误判为补刷新
+            lastCandidateBuffer = ""
+            page = 0
+            highlight = 0
             refreshCandidates()
         }
 
@@ -202,6 +221,9 @@ class ImeSession(
      * 原有候选顺序完全不变，词库没有整词条的长拼音串不再候选空白。
      */
     fun refreshCandidates() {
+        // 阶段二十六：buffer 未变 = 后台补刷新，绝不能把翻页/高亮打回第一页。
+        val bufferChanged = buffer != lastCandidateBuffer
+        lastCandidateBuffer = buffer
         val lex = lexiconProvider()
         val plans = splitter.split(buffer)
         displayPinyin = pinyinDisplay(plans, buffer)
@@ -209,11 +231,7 @@ class ImeSession(
         val cached = candidateCacheRef.get()[buffer]
         if (cached != null) {
             cands = cached
-            page = 0
-            highlight = 0
-            return
-        }
-        if (lex == null) {
+        } else if (lex == null) {
             cands = emptyList()
         } else {
             val merged = ArrayList<Entry>()
@@ -245,8 +263,15 @@ class ImeSession(
             // 绝不缓存降级空结果：分片未就绪时补齐后还要重新走完整链路
             if (shardReady) cacheCandidates(buffer, cands)
         }
-        page = 0
-        highlight = 0
+        // 阶段二十六：只在输入真变化时重置；补刷新保留 page/highlight 并做边界钳制。
+        if (bufferChanged) {
+            page = 0
+            highlight = 0
+        } else {
+            val count = pageCount
+            if (count <= 0) page = 0 else if (page >= count) page = count - 1
+            if (highlight >= pageSize) highlight = pageSize - 1
+        }
     }
 
     /**
