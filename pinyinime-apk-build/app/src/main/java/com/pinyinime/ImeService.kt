@@ -154,6 +154,10 @@ class ImeService : InputMethodService() {
     private val shardExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "pinyinime-shard-loader").apply { isDaemon = true }
     }
+    /** 阶段二十二：按键触发的分片加载独立通道，保证不被预热队列排队拖慢候选。 */
+    private val priorityShardExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "pinyinime-shard-priority").apply { isDaemon = true }
+    }
     /** 阶段二十：分片就绪后去抖刷新候选，避免连续加载触发多次全量重算。 */
     private val shardRefresh = Runnable {
         if (lexiconLoaded) applyComposingAndRender(session.refresh())
@@ -402,6 +406,7 @@ class ImeService : InputMethodService() {
         if (::clipboard.isInitialized) clipboard.stop()
         mainHandler.removeCallbacks(shardRefresh)
         shardExecutor.shutdownNow()
+        priorityShardExecutor.shutdownNow()
         VoiceBridge.clear()
         super.onDestroy()
     }
@@ -434,17 +439,22 @@ class ImeService : InputMethodService() {
             } catch (e: Exception) {
                 null
             }
-            // 阶段二十：分片解析全部交给后台执行器，并预热常用首字母；
-            // 这段仍跑在 lexicon-loader 后台线程，不占按键的 UI 线程。
+            // 阶段二十二 · P0：先发布，再异步预热。
+            // 旧版把 attachLoader(prefetch=6片) 同步放在发布之前，6 片解析 +
+            // 每片全量重建排序累计 3~7 秒，期间 lexiconLoaded=false 全程无候选，
+            // 正是「打完字候选栏延迟 3~7 秒才出文字」的根因。
+            // 现在 load() 只读 manifest（几百字节）即刻返回并发布；预热由
+            // attachLoader 异步提交到单线程后台执行器，不阻塞发布也不占 UI 线程。
+            loadedLexicon = lex
+            lexiconLoaded = true
             if (lex != null) {
                 lex.attachLoader(
                     executor = { name -> shardExecutor.execute { lex.loadShardSync(name) } },
                     onLoaded = { mainHandler.post { scheduleShardRefresh() } },
-                    prefetch = PREFETCH_LETTERS
+                    prefetch = PREFETCH_LETTERS,
+                    priority = { name -> priorityShardExecutor.execute { lex.loadShardSync(name) } }
                 )
             }
-            loadedLexicon = lex
-            lexiconLoaded = true
             mainHandler.post {
                 if (lex == null) {
                     Toast.makeText(this, "assets/lexicon.txt 读取失败，候选不可用", Toast.LENGTH_SHORT).show()
