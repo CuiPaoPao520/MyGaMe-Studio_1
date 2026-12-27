@@ -19,6 +19,13 @@ package com.pinyinime
  * 选词后记录词频，下次相同拼音的候选做稳定提权（越用越准）。
  * 空注入时与阶段七完全一致；不触碰切分器、词库文件与 ③ 合并规则。
  *
+ * 【阶段二十四 · 候选结果缓存】最终 cands 只由 (buffer, 词库状态, 用户词频,
+ * 输入记忆, 分片就绪状态) 决定。用容量 48 的访问序 LRU 缓存**完整查表链路**
+ * （切分 → lookup → 纠错 → 组句 → 用户词频提权 → 输入记忆自适应）的结果：
+ * 去抖刷新、翻页、退格后重复 buffer、收起再弹出等场景直接命中，按键路径
+ * 收敛为一次 HashMap 读取。缓存只在「词库已发布且分片就绪」时写入，绝不缓存
+ * 降级空结果；任何影响排序或分片状态的变化由 invalidateCandidateCache() 清掉。
+ *
  * 【阶段二十三 · 输入记忆】memoryProvider / onWordLearned 两个可选注入：
  * 选词上屏前把 (词, 当前拼音) 交给 InputMemory 学习；查表末尾由
  * InputMemory.adapt 做「自造词追加 + 拼音习惯/上下文接龙稳定提权」。
@@ -76,6 +83,17 @@ class ImeSession(
     private var allWords: List<String> = emptyList()
     private var page = 0
     private var highlight = 0
+
+    /** 阶段二十四：完整查表链路结果缓存（访问序 LRU，容量 48）。 */
+    private val candidateCache = object : LinkedHashMap<String, List<Entry>>(48, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Entry>>?): Boolean =
+            size > 48
+    }
+
+    /** 词库/用户词频/输入记忆/配置/分片状态变化后调用，避免读到旧排序。 */
+    fun invalidateCandidateCache() {
+        candidateCache.clear()
+    }
 
     companion object {
         const val KEY_SPACE = "space"
@@ -170,6 +188,14 @@ class ImeSession(
         val lex = lexiconProvider()
         val plans = splitter.split(buffer)
         displayPinyin = pinyinDisplay(plans, buffer)
+        // 阶段二十四：命中缓存直接复用完整链路结果，跳过切分/查表/纠错/组句/自适应
+        val cached = candidateCache[buffer]
+        if (cached != null) {
+            cands = cached
+            page = 0
+            highlight = 0
+            return
+        }
         if (lex == null) {
             cands = emptyList()
         } else {
@@ -199,6 +225,8 @@ class ImeSession(
             val boosted = boostByUserFreq(merged, userFreqProvider())
             val memory = memoryProvider?.invoke()
             cands = if (memory == null) boosted else memory.adapt(buffer, boosted)
+            // 绝不缓存降级空结果：分片未就绪时补齐后还要重新走完整链路
+            if (shardReady) candidateCache[buffer] = cands
         }
         page = 0
         highlight = 0
