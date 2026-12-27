@@ -11,7 +11,6 @@ import android.util.AttributeSet
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
-import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
@@ -36,9 +35,11 @@ import android.widget.TextView
  *  - 长按空格回调 onSwitchKeyboard → 系统输入法选择器（键盘切换）；
  *  - ⌫ 长按 400ms 后每 70ms 连删；回车文字由 ImeService 依 EditorInfo 注入。
  *
- * 【阶段九 · 截图复刻】功能行 123 / 😀 表情弹窗 / ，/ 空格(右侧麦克风图标) /
- * 中英 / 确定；中文态字母键面大写、第三行左键为「词」（展开全部候选），
- * 英文态仍是 ⇧/⇪ Shift；总权重 10、4 行高度恒定不变。
+ * 【阶段九 · 截图复刻】功能行 123 / 😀 表情弹窗 / ，/ 空格 / 中英 / 动作键；
+ * 总权重 10、4 行高度恒定不变。
+ * 【阶段十一 · 精细打磨】字母键默认小写、Shift 激活才大写；第三行左键统一为
+ * 标准 ⇧/⇪ Shift（单击切大小写、双击锁大写、激活高亮），「词」入口收敛到候选栏 ∨；
+ * 动作键文案随 EditorInfo 动态变化；无语音实现故隐藏空格上的麦克风图标。
  *
  * 【阶段八 · 交互补全】空格键动态文案（中文编辑态有候选显示「选词」）、
  * 回车/发送长按直接换行（对齐微信长按发送换行）；两者都只改文字/加回调，
@@ -70,8 +71,6 @@ class MinimalKeyboardView @JvmOverloads constructor(
     var onSwitchKeyboard: (() -> Unit)? = null
     /** 阶段八：长按回车/发送 → 直接换行（对齐微信长按发送换行）。 */
     var onEnterLongPress: (() -> Unit)? = null
-    /** 阶段九：中文态第三行左「词」键 → 展开/收起全部候选（∨ 同义）。 */
-    var onWordKey: (() -> Unit)? = null
 
     companion object {
         private const val ROW1 = "qwertyuiop"
@@ -121,7 +120,8 @@ class MinimalKeyboardView @JvmOverloads constructor(
     private var shiftOn = false
     private var shiftLocked = false
     private var page = Page.LETTERS
-    private var enterLabel = "确定"     // 阶段九：复刻截图右下角「确定」
+    /** 阶段十一：动作键由 EditorInfo 动态决定（发送/搜索/前往/回车），不再固定「确定」。 */
+    private var enterLabel = "回车"
     /** 阶段八：空格键动态文案（中文编辑态有候选时显示「选词」）。切页重建后仍保留。 */
     private var spaceLabel = "空格"
 
@@ -149,7 +149,7 @@ class MinimalKeyboardView @JvmOverloads constructor(
 
     /** 由 ImeService.onStartInput 依 EditorInfo.imeOptions 注入回车/发送/搜索等文字。 */
     fun setEnterLabel(label: String) {
-        enterLabel = if (label.isEmpty()) "确定" else label
+        enterLabel = if (label.isEmpty()) "回车" else label
         enterKey?.text = enterLabel
     }
 
@@ -251,8 +251,9 @@ class MinimalKeyboardView @JvmOverloads constructor(
     private fun letterKey(ch: Char, weight: Float = 1f): TextView {
         val v = makeKey(ch.toString(), weight, Face.LETTER)
         v.setOnClickListener {
-            // 阶段九：中文态键面显示大写（复刻截图 QWERTY），但送引擎必须小写；
-            // 英文态才按 Shift 结果输出大小写。
+            // 阶段十一：键面大小写由 refreshShift() 按 Shift 状态统一刷新，
+            // 所见即所得；中文态送引擎必须小写（拼音引擎只收 a-z），
+            // 英文态按 Shift 结果输出大小写。
             onLetter?.invoke(if (chineseMode) ch.toString()
                 else if (effectiveShift()) ch.uppercase() else ch.toString())
             if (shiftOn && !shiftLocked) {      // 一次性 Shift，按完自动复位
@@ -290,11 +291,12 @@ class MinimalKeyboardView @JvmOverloads constructor(
             spacer(row, 0.5f)
         }
         addRow { row ->
-            // 阶段九：中文态是截图里的「词」键（展开全部候选），英文态仍是 ⇧ Shift
+            // 阶段十一：第三行左键统一为标准 Shift（⇧ / 锁定 ⇪），
+            // 单击切大小写、双击锁大写、激活态 ACCENT 高亮；不再叫「词」。
+            // 「展开更多候选」入口已收敛到候选栏的 ∨ 按钮。
             val shift = makeKey("⇧", 1.5f, Face.FUNCTION, 22f)
-            shift.setOnClickListener {
-                if (chineseMode) onWordKey?.invoke() else onShiftClick()
-            }
+            shift.contentDescription = "Shift，单击切换大小写，双击锁定大写"
+            shift.setOnClickListener { onShiftClick() }
             shiftKey = shift
             row.addView(shift)
             for (ch in ROW3) row.addView(letterKey(ch))
@@ -331,8 +333,8 @@ class MinimalKeyboardView @JvmOverloads constructor(
 
     /**
      * 阶段九 · 截图复刻功能行（三页共用、总权重仍为 10、窗口高度不变）：
-     * 123 / 😀 表情 / ，逗号 / 空格（右侧麦克风图标，阶段八动态文案 + 长按切输入法）
-     * / 中英 / 确定（长按换行）。
+     * 123 / 😀 表情 / ，逗号 / 空格（阶段十一：无语音实现，隐藏麦克风图标，
+     * 仅保留动态「选词/空格」文案 + 长按切输入法）/ 中英 / 动作键（动态文案，长按换行）。
      */
     private fun buildFunctionRow(pageSwitchLabel: String, pageSwitch: () -> Unit) {
         addRow { row ->
@@ -353,29 +355,9 @@ class MinimalKeyboardView @JvmOverloads constructor(
             space.isLongClickable = true
             space.setOnLongClickListener { onSwitchKeyboard?.invoke(); true }
             spaceKey = space
-            // 麦克风小图标叠在空格键右侧（复刻截图）；不 clickable，触摸穿透给空格键
-            val frame = FrameLayout(context)
-            space.layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-            frame.addView(space)
-            val mic = TextView(context).apply {
-                text = "🎤"
-                textSize = 13f
-                gravity = Gravity.CENTER
-                isClickable = false
-                isFocusable = false
-                alpha = 0.45f
-            }
-            frame.addView(mic, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.MATCH_PARENT).apply {
-                gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                rightMargin = dp(10)
-            })
-            frame.layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 4.2f).apply {
-                setMargins(dp(2), dp(3), dp(2), dp(3))
-            }
-            row.addView(frame)
+            // 阶段十一：麦克风图标已隐藏（没有语音输入实现，避免点不动误导）。
+            // 空格键自身就是完整可点区域，不再叠加任何容器层。
+            row.addView(space)
 
             row.addView(modeKey(1.1f))
 
@@ -497,23 +479,19 @@ class MinimalKeyboardView @JvmOverloads constructor(
     }
 
     private fun refreshShift() {
-        // 阶段九：中文态键面显示大写（复刻截图），标签为「词」；
-        // 英文态才按 Shift 状态显示大小写与 ⇧/⇪。
-        val upper = if (chineseMode) true else effectiveShift()
+        // 阶段十一：默认小写键面（q w e r...），只有 Shift 激活时才切大写，
+        // 不再让中文态恒显大写造成「Caps Lock 已开」的误导。
+        // 中文态下 Shift 只影响键面：拼音引擎只收小写，上屏内容由 ImeService 决定；
+        // 英文态下 Shift 同时决定 commitText 的大小写。
+        val upper = effectiveShift()
         for ((v, ch) in letterKeys) {
             v.text = if (upper) ch.uppercase() else ch.toString()
         }
-        if (chineseMode) {
-            shiftKey?.background = keyDrawable(Face.FUNCTION)
-            shiftKey?.setTextColor(Color.parseColor(COLOR_TEXT))
-            shiftKey?.text = "词"
-        } else {
-            shiftKey?.background = keyDrawable(if (upper) Face.ACCENT else Face.FUNCTION)
-            shiftKey?.setTextColor(
-                Color.parseColor(if (upper) COLOR_ACCENT_TEXT else COLOR_TEXT)
-            )
-            shiftKey?.text = if (shiftLocked) "⇪" else "⇧"   // ⇪ 表示大写锁定
-        }
+        shiftKey?.background = keyDrawable(if (upper) Face.ACCENT else Face.FUNCTION)
+        shiftKey?.setTextColor(
+            Color.parseColor(if (upper) COLOR_ACCENT_TEXT else COLOR_TEXT)
+        )
+        shiftKey?.text = if (shiftLocked) "⇪" else "⇧"   // ⇪ 表示大写锁定，激活态已高亮
     }
 
     private fun refreshMode() {

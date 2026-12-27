@@ -34,6 +34,10 @@ import android.widget.TextView
  *    首项**微信绿粗体 + 浅绿圆角底**高亮（复刻截图「使用体验度高」），
  *    展开态改渲染 state.allCandidates（仍单行横滑，窗口高度不变）。
  *
+ * 【阶段十一 · 按钮收敛】右侧只保留 4 类入口，且都带 contentDescription：
+ *   X 清空拼音 / "< 1/5 >" 翻页 / "∨"(点后变 "∧") 展开·收起更多候选 /
+ *   "收起" 收起键盘。删掉形似 V/v 的混淆箭头，语义与图标说明一一对应。
+ *
  * 只渲染 SessionState 快照，不算候选；点击回调交给 ImeSession 处理。
  * 字号/候选数仍由 SharedPreferences 经 applyConfig 热更新。
  */
@@ -110,15 +114,20 @@ class CandidateBar @JvmOverloads constructor(
             setOnClickListener { onClear?.invoke() }   // 点拼音串即清空
         }
         pinyinRow.addView(pinyinLabel, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
-        prevButton = control("<", COLOR_ACCENT, 15f)
-        pageLabel = control("", COLOR_HINT, 11f)
-        nextButton = control(">", COLOR_ACCENT, 15f)
-        clearButton = control("✕", COLOR_HINT, 14f)
-        expandButton = control("∨", COLOR_HINT, 16f)
-        hideButton = control("⌄", COLOR_HINT, 18f)
-        for (v in listOf(prevButton, pageLabel, nextButton, clearButton, expandButton, hideButton)) {
+        // 阶段十一 · 右侧按钮收敛：只留 4 类语义明确的入口，不再出现形似 V/v 的
+        // 多个箭头堆叠。每个都带 contentDescription（无障碍/长按提示可复用）。
+        prevButton = control("<", COLOR_ACCENT, 15f, "上一页")
+        pageLabel = control("", COLOR_HINT, 11f, "当前页与总页数")
+        nextButton = control(">", COLOR_ACCENT, 15f, "下一页")
+        clearButton = control("✕", COLOR_HINT, 14f, "清空拼音")
+        // ∨ = 展开更多候选（点击变 ∧ = 收起更多候选），图标含义写在 contentDescription
+        expandButton = control("∨", COLOR_HINT, 16f, "展开更多候选")
+        // 原来形似小写 v 的「⌄」改成明确的「收起」文字，避免与 ∨/∧ 混淆
+        hideButton = control("收起", COLOR_HINT, 11f, "收起键盘")
+        for (v in listOf(prevButton, pageLabel, nextButton, clearButton, expandButton)) {
             pinyinRow.addView(v, LayoutParams(dp(24), LayoutParams.MATCH_PARENT))
         }
+        pinyinRow.addView(hideButton, LayoutParams(dp(32), LayoutParams.MATCH_PARENT))
         addView(pinyinRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(PINYIN_ROW_DP)))
 
         // ---------- 下段：横滑候选行（复刻截图首项绿色高亮） ----------
@@ -143,14 +152,15 @@ class CandidateBar @JvmOverloads constructor(
         hideButton.setOnClickListener { onHide?.invoke() }
     }
 
-    /** 小控件工厂：统一字号/居中/可点击/文字色。 */
-    private fun control(text: String, color: String, size: Float): TextView {
+    /** 小控件工厂：统一字号/居中/可点击/文字色，并带明确的图标语义说明。 */
+    private fun control(text: String, color: String, size: Float, desc: String): TextView {
         return TextView(context).apply {
             this.text = text
             textSize = size
             gravity = Gravity.CENTER
             isClickable = true
             isFocusable = false
+            contentDescription = desc
             setTextColor(Color.parseColor(color))
             background = pressedBackground(false)
         }
@@ -221,6 +231,7 @@ class CandidateBar @JvmOverloads constructor(
     fun setExpanded(value: Boolean) {
         expanded = value
         expandButton.text = if (expanded) "∧" else "∨"
+        expandButton.contentDescription = if (expanded) "收起更多候选" else "展开更多候选"
     }
 
     fun isExpanded(): Boolean = expanded

@@ -77,6 +77,13 @@ import android.widget.Toast
  *  - Lexicon.load 增加单行损坏防御，坏行跳过不拖垮整库。
  * 核心算法、③ 合并规则、窗口高度约束均不变。
  *
+ * 【阶段十一 · v1.0.5 精细打磨】按真机截图做小改，不重构、不扩词库：
+ * 字母键默认小写、Shift 标准 ⇧/⇪（单击切/双击锁/激活高亮），「词」入口
+ * 收敛到候选栏 ∨；动作键按 imeOptions/actionId 动态显示发送/搜索/前往/回车，
+ * buffer 非空先上屏候选或原样拼音再执行 action，空则直接 action 并兜底换行；
+ * 空格编辑态「选词」/非编辑态「空格」、隐藏无实现的麦克风图标；
+ * 候选栏右侧按钮收敛为 X / < 1/5 > / ∨(∧) / 收起，均带语义说明。
+ *
  * 配置（候选数、字号）走 SharedPreferences，由 SettingsActivity 写入。
  * 【沙盒不可验证，需本地 Android Studio 验证】
  */
@@ -168,7 +175,6 @@ class ImeService : InputMethodService() {
                 onModeChanged = { cn -> this@ImeService.setChineseMode(cn) }
                 onSwitchKeyboard = { this@ImeService.onSwitchKeyboard() }
                 onEnterLongPress = { this@ImeService.onEnterLongPress() }
-                onWordKey = { this@ImeService.onExpandCandidates() }
             }
         }
         if (inputRoot == null) {
@@ -335,8 +341,9 @@ class ImeService : InputMethodService() {
     }
 
     /**
-     * 回车：编辑态且有拼音 → 有候选上屏高亮/首候选，无候选原样拼音上屏；
-     * 空拼音 → 执行 IME action（发送/搜索/完成），无 action 时由框架兜底换行。
+     * 阶段十一 · 动作键行为闭环（对齐微信：先上屏再执行 action）：
+     *  - buffer 非空 → 有候选提交高亮/首候选，无候选提交原样拼音，**然后才**执行 action；
+     *  - buffer 为空  → 直接执行 action（sendDefaultEditorAction，失败兜底 commitText("\n")）。
      */
     private fun onEnter() {
         val state = session.state()
@@ -346,14 +353,21 @@ class ImeService : InputMethodService() {
             } else {
                 commitRawBuffer()
             }
-            return
         }
+        executeEditorAction()
+        if (chineseMode) applyComposingAndRender(session.activate())
+    }
+
+    /**
+     * 执行输入框声明的 IME action。sendDefaultEditorAction 是 InputMethodService
+     * 的方法（非 InputConnection），返回 false 表示 App 没处理，兜底送换行符。
+     */
+    private fun executeEditorAction() {
         session.cancel()
         currentInputConnection?.setComposingText("", 1)
-        // sendDefaultEditorAction 是 InputMethodService 的方法（非 InputConnection）：
-        // fromEnterKey=true 时若无 editor action，框架会发送 KEYCODE_ENTER 兜底换行。
-        sendDefaultEditorAction(true)
-        if (chineseMode) applyComposingAndRender(session.activate())
+        if (!sendDefaultEditorAction(true)) {
+            currentInputConnection?.commitText("\n", 1)
+        }
     }
 
     /** 中/英切换：切英文时把未上屏拼音原样提交、隐藏候选；切中文恢复编辑态。 */
@@ -382,7 +396,7 @@ class ImeService : InputMethodService() {
     }
 
     /**
-     * 阶段九：∨ / 中文态「词」键 → 展开或收起全量候选。
+     * 阶段九 / 阶段十一：候选栏 ∨ 展开或收起全量候选（「词」键已改回标准 Shift）。
      * 只替换候选行内容（仍单行横滑），不改 IME 窗口高度，输入框不跳动。
      */
     private fun onExpandCandidates() {
@@ -411,17 +425,24 @@ class ImeService : InputMethodService() {
         }
     }
 
-    /** 依 EditorInfo.imeOptions 决定回车键文字。 */
+    /**
+     * 阶段十一 · 依 EditorInfo.imeOptions / actionId 决定动作键文字，不再固定「确定」：
+     * 自定义 actionId 优先用 App 提供的 actionLabel；其次按 imeOptions 映射；
+     * 默认回落到「回车」。
+     */
     private fun editorActionLabel(info: EditorInfo?): String {
-        val action = info?.imeOptions?.and(EditorInfo.IME_MASK_ACTION)
-            ?: EditorInfo.IME_ACTION_NONE
-        return when (action) {
+        if (info == null) return "回车"
+        if (info.actionId != 0 && info.actionId != EditorInfo.IME_ACTION_NONE) {
+            val custom = info.actionLabel?.toString()?.trim()
+            if (!custom.isNullOrEmpty()) return custom
+        }
+        return when (info.imeOptions and EditorInfo.IME_MASK_ACTION) {
             EditorInfo.IME_ACTION_SEND -> "发送"
             EditorInfo.IME_ACTION_SEARCH -> "搜索"
             EditorInfo.IME_ACTION_GO -> "前往"
             EditorInfo.IME_ACTION_NEXT -> "下一步"
-            EditorInfo.IME_ACTION_DONE -> "确定"
-            else -> "确定"   // 阶段九：复刻截图右下角「确定」
+            EditorInfo.IME_ACTION_DONE -> "完成"
+            else -> "回车"
         }
     }
 
@@ -466,10 +487,10 @@ class ImeService : InputMethodService() {
         if (chineseMode) currentInputConnection?.setComposingText(state.buffer, 1)
         candidateBar?.setChineseMode(chineseMode)
         candidateBar?.render(state)
-        // 阶段八：空格键随编辑态变文案（有候选时提示「选词」），只改文字不改布局
+        // 阶段十一：编辑态（buffer 非空）显示「选词」，非编辑态显示「空格」。
+        // 只改文字不改布局；无候选时空格行为仍是原样拼音上屏 + 空格（见 onSpace）。
         keyboard?.setSpaceLabel(
-            if (chineseMode && state.buffer.isNotEmpty() && state.candidates.isNotEmpty())
-                "选词" else "空格"
+            if (chineseMode && state.buffer.isNotEmpty()) "选词" else "空格"
         )
     }
 
