@@ -1,6 +1,7 @@
 package com.pinyinime
 
 import android.content.Context
+import android.media.AudioManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -10,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.AttributeSet
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.widget.LinearLayout
@@ -47,6 +49,10 @@ import android.widget.TextView
  * + 同一功能行，📋 独立入口；点击条目经 onClipboardItem 上屏，
  * 历史由 ImeService 的 ClipboardBoard 经 clipboardProvider 提供。
  * 4 行高度与总权重 10 恒定，输入框不跳动。
+ * 【阶段十四 · 体验精修】所有按键统一走 KeyTextView.performClick 触发可开关的
+ * 按键音/振动反馈（跟随系统触觉、AudioManager 标准音效），无需在每个监听器里手写；
+ * 长按字母/emoji 弹窗改同色系面板 + 描边 + 白圆角胶囊按压态。
+ * 4 行结构、权重、窗口高度、核心算法均不变。
  *
  * 【阶段八 · 交互补全】空格键动态文案（中文编辑态有候选显示「选词」）、
  * 回车/发送长按直接换行（对齐微信长按发送换行）；两者都只改文字/加回调，
@@ -136,6 +142,8 @@ class MinimalKeyboardView @JvmOverloads constructor(
         private const val COLOR_ACCENT_TEXT = "#FFFFFF"
         private const val COLOR_KEY_STROKE = "#E3E7EE"
         private const val COLOR_DIVIDER = "#DDE2EA"
+        private const val COLOR_PANEL = "#F5F6F8"
+        private const val COLOR_PANEL_STROKE = "#E3E7EE"
         private const val CORNER_DP = 10
         /* 阶段十三：退格键上滑手势阈值（dp）。HINT 起显示提示气泡，CLEAR 触发清空。 */
         private const val SWIPE_HINT_DP = 16
@@ -171,6 +179,9 @@ class MinimalKeyboardView @JvmOverloads constructor(
     private var backspaceDownY = 0f
     private var swipeHintShown = false
     private var swipeFired = false
+    /** 阶段十四：按键音/振动开关，由 ImeService 从设置页 SharedPreferences 注入。 */
+    private var soundEnabled = false
+    private var hapticEnabled = true
 
     init {
         orientation = VERTICAL
@@ -270,9 +281,46 @@ class MinimalKeyboardView @JvmOverloads constructor(
         }
     }
 
+    /**
+     * 阶段十四：所有按键统一用 KeyTextView —— 覆写 performClick() 触发反馈，
+     * 不必在每个 setOnClickListener 里手写，也不与退格键的 OnTouchListener 冲突。
+     * 跟随系统触觉开关；音量走 AudioManager 系统音效，不引资源文件、不改窗口高度。
+     */
+    private inner class KeyTextView(ctx: Context) : TextView(ctx) {
+        override fun performClick(): Boolean {
+            keyFeedback(this)
+            return super.performClick()
+        }
+    }
+
+    /** 由 ImeService 注入设置页开关（按键音 / 振动）。 */
+    fun setFeedback(sound: Boolean, haptic: Boolean) {
+        soundEnabled = sound
+        hapticEnabled = haptic
+    }
+
+    /** 单次按键反馈：触觉 + 系统标准按键音，失败静默，绝不影响输入。 */
+    private fun keyFeedback(view: View) {
+        if (hapticEnabled) {
+            try {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            } catch (ignored: Exception) {
+                // 部分 ROM 无振动器，静默降级
+            }
+        }
+        if (soundEnabled) {
+            try {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                am?.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD, 0.6f)
+            } catch (ignored: Exception) {
+                // 静音/无音频服务时跳过
+            }
+        }
+    }
+
     /** 建立一个按键；weight 为本行权重，总权重统一为 10 以对齐各行。 */
     private fun makeKey(label: String, weight: Float, face: Face, size: Float = 20f): TextView {
-        return TextView(context).apply {
+        return KeyTextView(context).apply {
             text = label
             textSize = size
             gravity = Gravity.CENTER
@@ -510,16 +558,22 @@ class MinimalKeyboardView @JvmOverloads constructor(
         refreshShift()
     }
 
-    /** 长按字母：弹出非 focusable 的字符选择 PopupWindow，不抢 IME 焦点。 */
+    /**
+     * 阶段十四：长按字母/emoji 的字符选择弹窗视觉精修 —— 与键盘同色系面板、
+     * 浅描边 + 轻微 elevation，子项改白圆角胶囊 + 按压反馈 + 间距。
+     * 仍是非 focusable 的 PopupWindow，不抢 IME 焦点，不改 IME 窗口高度。
+     */
     private fun showLongPopup(anchor: View, items: List<String>) {
         dismissLongPopup()
         val row = LinearLayout(context).apply {
             orientation = HORIZONTAL
             background = GradientDrawable().apply {
-                setColor(Color.parseColor(COLOR_KEY))
+                setColor(Color.parseColor(COLOR_PANEL))
                 cornerRadius = dp(8).toFloat()
+                setStroke(1, Color.parseColor(COLOR_PANEL_STROKE))
             }
-            setPadding(dp(6), dp(4), dp(6), dp(4))
+            elevation = dp(2).toFloat()
+            setPadding(dp(6), dp(5), dp(6), dp(5))
         }
         for (s in items) {
             val item = TextView(context).apply {
@@ -527,8 +581,13 @@ class MinimalKeyboardView @JvmOverloads constructor(
                 textSize = 20f
                 gravity = Gravity.CENTER
                 setTextColor(Color.parseColor(COLOR_TEXT))
-                layoutParams = LayoutParams(dp(44), dp(46))
+                background = keyDrawable(Face.LETTER)
+                isClickable = true
+                layoutParams = LayoutParams(dp(44), dp(46)).apply {
+                    setMargins(dp(2), 0, dp(2), 0)
+                }
                 setOnClickListener {
+                    keyFeedback(this)
                     onText?.invoke(s)
                     dismissLongPopup()
                 }

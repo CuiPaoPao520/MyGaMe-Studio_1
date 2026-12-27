@@ -3,6 +3,7 @@ package com.pinyinime
 import android.app.Activity
 import android.os.Bundle
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -11,10 +12,16 @@ import android.widget.Toast
 /**
  * SettingsActivity.kt — IME 设置界面（method.xml 的 android:settingsActivity 指向此处）。
  *
- * 极简纯 View 实现：候选数量、字号两个输入项 + 保存按钮，写入
- * SharedPreferences("pinyinime_prefs")；ImeService 在 onStartInputView /
- * onCreateCandidatesView 时读取并热更新。不做主题、不做符号/数字页。
- * 【沙盒不可验证，需本地 Android Studio 验证】
+ * 极简纯 View 实现：候选数量、字号两个输入项 + 三个体验开关 + 保存按钮，
+ * 写入 SharedPreferences("pinyinime_prefs")；ImeService 在 onStartInputView /
+ * onCreateCandidatesView 时读取并热更新（applyConfig 注入键盘反馈）。
+ *
+ * 阶段十四新增：
+ *  - 按键音：走 AudioManager 系统标准音效，不引资源文件，默认关（对齐微信）；
+ *  - 按键振动：performHapticFeedback 跟随系统触觉总开关，默认开；
+ *  - 中文态双击空格出句号：300ms 内双击把空格换成「。」，默认开。
+ *
+ * 不做主题、不做符号/数字页。【沙盒不可验证，需本地 Android Studio 验证】
  */
 class SettingsActivity : Activity() {
 
@@ -25,6 +32,18 @@ class SettingsActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(24, 24, 24, 24)
+        }
+
+        val title = TextView(this).apply {
+            text = "小崔输入法 · 设置"
+            textSize = 18f
+            setTypeface(android.graphics.Typeface.create("sans-serif-medium",
+                android.graphics.Typeface.NORMAL))
+        }
+        val hint = TextView(this).apply {
+            text = "保存后切换一次输入法即可生效"
+            textSize = 12f
+            setTextColor(android.graphics.Color.parseColor("#8A8F98"))
         }
 
         val pageSizeLabel = TextView(this).apply { text = "候选数量（1-9）" }
@@ -38,6 +57,20 @@ class SettingsActivity : Activity() {
             inputType = android.text.InputType.TYPE_CLASS_NUMBER or
                     android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
         }
+
+        val soundBox = CheckBox(this).apply {
+            text = "按键音（跟随系统音量）"
+            isChecked = prefs.getBoolean(ImeService.KEY_KEY_SOUND, false)
+        }
+        val hapticBox = CheckBox(this).apply {
+            text = "按键振动（跟随系统触觉开关）"
+            isChecked = prefs.getBoolean(ImeService.KEY_KEY_HAPTIC, true)
+        }
+        val periodBox = CheckBox(this).apply {
+            text = "中文态双击空格出句号「。」"
+            isChecked = prefs.getBoolean(ImeService.KEY_DOUBLE_SPACE_PERIOD, true)
+        }
+
         val saveButton = Button(this).apply { text = "保存" }
 
         saveButton.setOnClickListener {
@@ -50,15 +83,23 @@ class SettingsActivity : Activity() {
             prefs.edit()
                 .putInt(ImeService.KEY_PAGE_SIZE, pageSize)
                 .putFloat(ImeService.KEY_FONT_SIZE, fontSize)
+                .putBoolean(ImeService.KEY_KEY_SOUND, soundBox.isChecked)
+                .putBoolean(ImeService.KEY_KEY_HAPTIC, hapticBox.isChecked)
+                .putBoolean(ImeService.KEY_DOUBLE_SPACE_PERIOD, periodBox.isChecked)
                 .apply()
             Toast.makeText(this, "已保存，切换一次输入法即可生效", Toast.LENGTH_SHORT).show()
             finish()
         }
 
+        root.addView(title)
+        root.addView(hint)
         root.addView(pageSizeLabel)
         root.addView(pageSizeInput)
         root.addView(fontSizeLabel)
         root.addView(fontSizeInput)
+        root.addView(soundBox)
+        root.addView(hapticBox)
+        root.addView(periodBox)
         root.addView(saveButton)
         setContentView(root)
     }

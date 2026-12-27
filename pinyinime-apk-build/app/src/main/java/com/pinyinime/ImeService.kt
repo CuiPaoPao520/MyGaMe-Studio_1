@@ -95,6 +95,11 @@ import android.widget.Toast
  * 失败兜底 selectAll + commitText("")；键盘改为 10dp 圆角白键 + 浅描边 +
  * 中黑体字母、微信绿动作键、与候选栏同色系分层，4 行结构/权重/窗口高度不变。
  *
+ * 【阶段十四 · v1.0.8 体验精修】按键音/振动反馈走 SharedPreferences 开关
+ * （由键盘 KeyTextView.performClick 统一触发）；中文态双击空格出句号「。」
+ * （300ms、开关可关、失败不影响输入）；设置页补齐三个开关。
+ * 词库、核心算法、composing 策略、窗口高度均不变。
+ *
  * 配置（候选数、字号）走 SharedPreferences，由 SettingsActivity 写入。
  * 【沙盒不可验证，需本地 Android Studio 验证】
  */
@@ -105,6 +110,10 @@ class ImeService : InputMethodService() {
         const val KEY_PAGE_SIZE = "page_size"
         const val KEY_FONT_SIZE = "font_size"
         const val KEY_CHINESE_MODE = "chinese_mode"   // 阶段八：中英模式持久化
+        /** 阶段十四：设置页开关，由 SettingsActivity 写入。 */
+        const val KEY_KEY_SOUND = "key_sound"
+        const val KEY_KEY_HAPTIC = "key_haptic"
+        const val KEY_DOUBLE_SPACE_PERIOD = "double_space_period"
         private const val ASSET = "lexicon.txt"
     }
 
@@ -127,6 +136,8 @@ class ImeService : InputMethodService() {
     /** 中文拼音模式（true）/ 英文直出模式（false），与键盘上的「中/英」键同步。 */
     private var chineseMode = true
     private var editorInfo: EditorInfo? = null
+    /** 阶段十四：中文态双击空格出句号的时间戳；其它路径一律复位避免误判。 */
+    private var lastSpaceMs = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -379,18 +390,42 @@ class ImeService : InputMethodService() {
     }
 
     /** 空格：编辑态且有候选选高亮（默认首项），无候选原样拼音上屏；否则打空格。 */
+    /**
+     * 阶段十四 · 空格键：
+     *  - 中文编辑态有候选 → 选高亮/首候选；无候选 → 原样拼音 + 空格；
+     *  - 中文态空拼音 → 300ms 内**双击**把刚打出的空格换成中文句号「。」
+     *    （对齐微信/iOS 高频体验，可在设置页关闭）；
+     *  - 英文态 → 普通空格。
+     * 选词/英文/句号路径都复位 lastSpaceMs，避免跨场景误判。
+     */
     private fun onSpace() {
         val state = session.state()
         if (chineseMode && state.buffer.isNotEmpty()) {
+            lastSpaceMs = 0L
             if (state.candidates.isNotEmpty()) {
                 applyComposingAndRender(session.select(state.highlight))
             } else {
                 commitRawBuffer()
                 currentInputConnection?.commitText(" ", 1)
             }
-        } else {
-            currentInputConnection?.commitText(" ", 1)
+            return
         }
+        if (!chineseMode) {
+            lastSpaceMs = 0L
+            currentInputConnection?.commitText(" ", 1)
+            return
+        }
+        val now = System.currentTimeMillis()
+        val doublePeriod = prefs.getBoolean(KEY_DOUBLE_SPACE_PERIOD, true)
+        if (doublePeriod && now - lastSpaceMs < 300L) {
+            // 删掉第一次打出的空格，替换为全角句号
+            currentInputConnection?.deleteSurroundingText(1, 0)
+            currentInputConnection?.commitText("。", 1)
+            lastSpaceMs = 0L
+            return
+        }
+        currentInputConnection?.commitText(" ", 1)
+        lastSpaceMs = now
     }
 
     /** 退格：编辑态删拼音缓存；否则删输入框内容。长按由键盘重复调用实现连删。 */
@@ -566,5 +601,10 @@ class ImeService : InputMethodService() {
         session.pageSize = pageSize
         candidateBar?.applyConfig(pageSize, fontSize)
         candidateBar?.render(session.state())
+        // 阶段十四：设置页开关热更新（按键音默认关、振动跟随系统触觉开关）
+        keyboard?.setFeedback(
+            prefs.getBoolean(KEY_KEY_SOUND, false),
+            prefs.getBoolean(KEY_KEY_HAPTIC, true)
+        )
     }
 }
