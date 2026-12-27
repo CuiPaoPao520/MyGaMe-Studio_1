@@ -36,6 +36,16 @@ import java.util.concurrent.atomic.AtomicReference
  * 前者重置页/高亮，后者**原样保留**并只做边界钳制（候选数变少时不越界）。
  * pageSize 变化视为配置变更，显式强制回到第一页。
  *
+ * 【阶段二十七 · 候选区文字一闪一闪修复】阶段二十六只挡住「完全相同的刷新」，
+ * 但没挡住**分片加载中间态**：每次 buffer 变化（每按一个字母）都会调
+ * refreshCandidates()，若新首字母分片尚未就绪，lex.lookup 返回空 →
+ * cands=emptyList() → 候选栏全部 GONE（空）；随后高优分片回调又 session.refresh()
+ * 填回候选 → 肉眼就是「候选区文字一闪一闪」。冷启动、切冷门首字母时尤其明显。
+ * 修复：**候选保持（sticky candidates）**——词库未发布 / 分片未就绪时不把已有
+ * 候选清成空，保留上一帧有效候选，待分片就绪后一次性平滑替换；只有用户主动
+ * reset/cancel/ESC/上屏清空 buffer 时才真正清空。视图层的渲染签名幂等与文本
+ * 守卫（阶段二十六）保证这段过渡期候选 TextView 完全不动，拼音串照常更新。
+ *
  * 【阶段二十三 · 输入记忆】memoryProvider / onWordLearned 两个可选注入：
  * 选词上屏前把 (词, 当前拼音) 交给 InputMemory 学习；查表末尾由
  * InputMemory.adapt 做「自造词追加 + 拼音习惯/上下文接龙稳定提权」。
@@ -75,6 +85,8 @@ class ImeSession(
      * 声明在 pageSize 之前，保证 setter 调用时已初始化。
      */
     private var lastCandidateBuffer = ""
+    /** 阶段二十七：当前 buffer 的候选是否为「分片待补齐」的过渡态（调试/自检用）。 */
+    private var pendingShardRefresh = false
 
     var pageSize: Int = 5
         set(value) {
@@ -83,6 +95,7 @@ class ImeSession(
             field = next
             // 配置变更显式视为一次「变化」，回到第一页且下次 refresh 不误判为补刷新
             lastCandidateBuffer = ""
+            pendingShardRefresh = false
             page = 0
             highlight = 0
             refreshCandidates()
@@ -113,6 +126,12 @@ class ImeSession(
      * 访问序 LRU 语义保持：命中/写入把 buffer 移到表尾，超限淘汰表头。
      */
     private val candidateCacheRef = AtomicReference<Map<String, List<Entry>>>(emptyMap())
+
+    /**
+     * 阶段二十七：当前候选是否为「分片待补齐」的过渡态。
+     * 过渡态沿用上一帧有效候选；ImeService 与自检据此确认不会清空候选区。
+     */
+    fun isPendingShardRefresh(): Boolean = pendingShardRefresh
 
     /** 词库/用户词频/输入记忆/配置/分片状态变化后调用，避免读到旧排序。O(1) 换引用。 */
     fun invalidateCandidateCache() {
@@ -229,9 +248,22 @@ class ImeSession(
         displayPinyin = pinyinDisplay(plans, buffer)
         // 阶段二十四：命中缓存直接复用完整链路结果，跳过切分/查表/纠错/组句/自适应
         val cached = candidateCacheRef.get()[buffer]
+        // 阶段二十七：词库未发布 / 分片未就绪 = 过渡态，绝不清空已有候选。
+        // 缓存只在分片就绪时写入，命中即就绪。
+        val shardReady = lex != null && lex.isShardReady(buffer)
+        pendingShardRefresh = cached == null && !shardReady && buffer.isNotEmpty()
         if (cached != null) {
             cands = cached
+        } else if (pendingShardRefresh) {
+            // 候选保持：不赋值 cands，沿用上一帧有效候选；拼音串 displayPinyin
+            // 已在上方按新 buffer 更新，视图层只重绘拼音 label，候选文字纹丝不动。
+            // 分片就绪回调 → session.refresh() → 下面 else 分支一次性平滑替换。
+            if (buffer.isEmpty()) {
+                cands = emptyList()
+                pendingShardRefresh = false
+            }
         } else if (lex == null) {
+            // 词库尚未发布且 buffer 为空：正常清空
             cands = emptyList()
         } else {
             val merged = ArrayList<Entry>()
@@ -242,7 +274,6 @@ class ImeSession(
             // 阶段二十 · 卡顿修复：分片未就绪时直接跳过纠错/组句这两条放大链路
             // （此时它们本就查不到候选），避免 UI 线程空跑 48 个变体 + 后台排队风暴；
             // 分片加载完成后 ImeService 去抖调 refresh()，链路自动补齐，语义不回退。
-            val shardReady = lex.isShardReady(buffer)
             // 阶段十八：精确候选不足时才启用拼写纠错（错按邻键/漏字母/平翘舌混淆），
             // 保证正常输入不被纠错候选干扰；纠错候选降权，排在精确结果之后。
             if (shardReady && merged.size < 3) {
@@ -377,6 +408,7 @@ class ImeSession(
     fun reset(): SessionState {
         buffer = ""
         displayPinyin = ""
+        pendingShardRefresh = false
         cands = emptyList()
         page = 0
         highlight = 0
