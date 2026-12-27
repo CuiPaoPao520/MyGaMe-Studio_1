@@ -34,7 +34,11 @@ object ImeIcons {
         CHEVRON,     // ∨ 收起
         SHIFT,       // 上箭头轮廓
         BACKSPACE,   // 左向五边形 + ×
-        MIC          // 麦克风线稿
+        MIC,         // 麦克风线稿
+        SPARKLE,     // 阶段二十一：文字整理（四角星 + 小星）
+        EMOJI,       // 阶段二十一：笑脸带星光
+        TRAD,        // 阶段二十一：「繁」字（繁简转换）
+        CHEVRON_UP   // 阶段二十一：∧ 收起面板
     }
 
     /** 生成指定图标的可缩放 Drawable；颜色随按键状态由调用方给定。 */
@@ -82,6 +86,10 @@ object ImeIcons {
                 Kind.SHIFT -> drawShift(canvas)
                 Kind.BACKSPACE -> drawBackspace(canvas)
                 Kind.MIC -> drawMic(canvas)
+                Kind.SPARKLE -> drawSparkle(canvas)
+                Kind.EMOJI -> drawEmoji(canvas)
+                Kind.TRAD -> drawTrad(canvas)
+                Kind.CHEVRON_UP -> drawChevronUp(canvas)
             }
             canvas.restore()
         }
@@ -198,6 +206,51 @@ object ImeIcons {
             c.drawPath(cradle, p)
             c.drawLine(12f, 17f, 12f, 21f, p)
             c.drawLine(9f, 21f, 15f, 21f, p)
+        }
+
+        /** 四角星 + 右上小星：文字整理。 */
+        private fun drawSparkle(c: Canvas) {
+            val big = Path().apply {
+                moveTo(12f, 2.5f); quadTo(13.4f, 9.3f, 20f, 11f)
+                quadTo(13.4f, 12.7f, 12f, 19.5f)
+                quadTo(10.6f, 12.7f, 4f, 11f)
+                quadTo(10.6f, 9.3f, 12f, 2.5f); close()
+            }
+            c.drawPath(big, stroke)
+            val small = Path().apply {
+                moveTo(19f, 3f); quadTo(19.6f, 5.4f, 22f, 6f)
+                quadTo(19.6f, 6.6f, 19f, 9f)
+                quadTo(18.4f, 6.6f, 16f, 6f)
+                quadTo(18.4f, 5.4f, 19f, 3f); close()
+            }
+            c.drawPath(small, fill)
+        }
+
+        /** 笑脸 + 左上小星：emoji 表情。 */
+        private fun drawEmoji(c: Canvas) {
+            c.drawCircle(12f, 13f, 8.3f, stroke)
+            c.drawCircle(9.2f, 11f, 1f, fill)
+            c.drawCircle(14.8f, 11f, 1f, fill)
+            val smile = Path().apply {
+                moveTo(8f, 15f); quadTo(12f, 19.2f, 16f, 15f)
+            }
+            c.drawPath(smile, stroke)
+            c.drawCircle(4.6f, 5f, 0.9f, fill)
+            c.drawCircle(19.4f, 5.2f, 0.8f, fill)
+        }
+
+        /** 「繁」字，用文字画笔居中绘制。 */
+        private fun drawTrad(c: Canvas) {
+            val p = Paint(text).apply { textSize = 14f }
+            val w = p.measureText("繁")
+            c.drawText("繁", 12f - w / 2f, 17f, p)
+        }
+
+        /** ∧ 收起面板。 */
+        private fun drawChevronUp(c: Canvas) {
+            val p = Paint(stroke).apply { strokeWidth = 2f }
+            c.drawLine(6f, 15f, 12f, 9f, p)
+            c.drawLine(12f, 9f, 18f, 15f, p)
         }
 
         override fun setAlpha(alpha: Int) {
