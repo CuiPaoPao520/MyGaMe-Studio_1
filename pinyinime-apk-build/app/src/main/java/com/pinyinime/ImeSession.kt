@@ -41,6 +41,9 @@ import java.util.concurrent.atomic.AtomicReference
  * refreshCandidates()，若新首字母分片尚未就绪，lex.lookup 返回空 →
  * cands=emptyList() → 候选栏全部 GONE（空）；随后高优分片回调又 session.refresh()
  * 填回候选 → 肉眼就是「候选区文字一闪一闪」。冷启动、切冷门首字母时尤其明显。
+ * 阶段二十八补注：sticky 分支必须显式调 lex.requestShardFor(buffer) 触发加载，
+ * 否则过渡态永远等不到就绪回调（冷启动 qiu 候选栏一直空的回归）。
+ *
  * 修复：**候选保持（sticky candidates）**——词库未发布 / 分片未就绪时不把已有
  * 候选清成空，保留上一帧有效候选，待分片就绪后一次性平滑替换；只有用户主动
  * reset/cancel/ESC/上屏清空 buffer 时才真正清空。视图层的渲染签名幂等与文本
@@ -252,12 +255,17 @@ class ImeSession(
         // 缓存只在分片就绪时写入，命中即就绪。
         val shardReady = lex != null && lex.isShardReady(buffer)
         pendingShardRefresh = cached == null && !shardReady && buffer.isNotEmpty()
+        // 阶段二十八：过渡态必须显式触发分片加载请求！sticky 分支不调用 lookup，
+        // 而旧版 requestShard 只挂在 lookup→matchPlan→readyShard 里，会把加载
+        // 请求一起砍掉，导致冷门首字母永远出不来候选（qiu 无候选词的回归）。
+        if (pendingShardRefresh) lex?.requestShardFor(buffer)
         if (cached != null) {
             cands = cached
         } else if (pendingShardRefresh) {
             // 候选保持：不赋值 cands，沿用上一帧有效候选；拼音串 displayPinyin
             // 已在上方按新 buffer 更新，视图层只重绘拼音 label，候选文字纹丝不动。
-            // 分片就绪回调 → session.refresh() → 下面 else 分支一次性平滑替换。
+            // 阶段二十八：加载请求已由上方 requestShardFor 发出；就绪回调 →
+            // session.refresh() → 下面 else 分支一次性平滑替换，闭环不再断。
             if (buffer.isEmpty()) {
                 cands = emptyList()
                 pendingShardRefresh = false
