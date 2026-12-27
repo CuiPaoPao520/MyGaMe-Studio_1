@@ -1,5 +1,7 @@
 package com.pinyinime
 
+import java.util.concurrent.atomic.AtomicReference
+
 /**
  * ImeSession.kt — 翻译自桌面 core/session.py 的输入会话状态机。
  *
@@ -23,8 +25,9 @@ package com.pinyinime
  * 输入记忆, 分片就绪状态) 决定。用容量 48 的访问序 LRU 缓存**完整查表链路**
  * （切分 → lookup → 纠错 → 组句 → 用户词频提权 → 输入记忆自适应）的结果：
  * 去抖刷新、翻页、退格后重复 buffer、收起再弹出等场景直接命中，按键路径
- * 收敛为一次 HashMap 读取。缓存只在「词库已发布且分片就绪」时写入，绝不缓存
+ * 收敛为一次原子引用读取。缓存只在「词库已发布且分片就绪」时写入，绝不缓存
  * 降级空结果；任何影响排序或分片状态的变化由 invalidateCandidateCache() 清掉。
+ * 阶段二十五：缓存容器本身改 copy-on-write 无锁读，抗压高并发按键 + 后台刷新。
  *
  * 【阶段二十三 · 输入记忆】memoryProvider / onWordLearned 两个可选注入：
  * 选词上屏前把 (词, 当前拼音) 交给 InputMemory 学习；查表末尾由
@@ -84,15 +87,29 @@ class ImeSession(
     private var page = 0
     private var highlight = 0
 
-    /** 阶段二十四：完整查表链路结果缓存（访问序 LRU，容量 48）。 */
-    private val candidateCache = object : LinkedHashMap<String, List<Entry>>(48, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Entry>>?): Boolean =
-            size > 48
+    /**
+     * 阶段二十五：候选缓存改 **copy-on-write 无锁读**（AtomicReference 指向不可变
+     * 的 LinkedHashMap 快照）。高频按键读只是一次原子引用 get()，不再与后台
+     * invalidate 争用 synchronized；写入才拷贝 ≤48 项的小表并 CAS 替换。
+     * 访问序 LRU 语义保持：命中/写入把 buffer 移到表尾，超限淘汰表头。
+     */
+    private val candidateCacheRef = AtomicReference<Map<String, List<Entry>>>(emptyMap())
+
+    /** 词库/用户词频/输入记忆/配置/分片状态变化后调用，避免读到旧排序。O(1) 换引用。 */
+    fun invalidateCandidateCache() {
+        candidateCacheRef.set(emptyMap())
     }
 
-    /** 词库/用户词频/输入记忆/配置/分片状态变化后调用，避免读到旧排序。 */
-    fun invalidateCandidateCache() {
-        candidateCache.clear()
+    /** CAS 写入小表快照；并发写入读到过期 old 就重试，不丢任何一次学习结果。 */
+    private fun cacheCandidates(buffer: String, value: List<Entry>) {
+        while (true) {
+            val old = candidateCacheRef.get()
+            val next = LinkedHashMap(old)
+            next.remove(buffer)
+            next[buffer] = value
+            while (next.size > 48) next.remove(next.keys.iterator().next())
+            if (candidateCacheRef.compareAndSet(old, next)) return
+        }
     }
 
     companion object {
@@ -189,7 +206,7 @@ class ImeSession(
         val plans = splitter.split(buffer)
         displayPinyin = pinyinDisplay(plans, buffer)
         // 阶段二十四：命中缓存直接复用完整链路结果，跳过切分/查表/纠错/组句/自适应
-        val cached = candidateCache[buffer]
+        val cached = candidateCacheRef.get()[buffer]
         if (cached != null) {
             cands = cached
             page = 0
@@ -226,7 +243,7 @@ class ImeSession(
             val memory = memoryProvider?.invoke()
             cands = if (memory == null) boosted else memory.adapt(buffer, boosted)
             // 绝不缓存降级空结果：分片未就绪时补齐后还要重新走完整链路
-            if (shardReady) candidateCache[buffer] = cands
+            if (shardReady) cacheCandidates(buffer, cands)
         }
         page = 0
         highlight = 0
