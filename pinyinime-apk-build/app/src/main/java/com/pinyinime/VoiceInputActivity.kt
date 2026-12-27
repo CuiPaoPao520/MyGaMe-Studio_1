@@ -19,7 +19,7 @@ import android.widget.Toast
  *
  *  长按空格 → ImeService.startVoiceInput() → 本透明 Activity（NEW_TASK）
  *   → 检查/申请 RECORD_AUDIO → SpeechRecognizer.startListening(RecognizerIntent)
- *   → RecognitionListener.onResults 取首选文本 → VoiceBridge.deliver(text)
+ *   → RecognitionListener.onResults 取首选文本 → VoiceBridge.deliver?.invoke(text)
  *   → ImeService 把识别结果 commitText 上屏 → finish() 回到原输入框。
  *
  * 用透明 Activity 而不是在 ImeService 里直接请求权限：Service 没有
@@ -126,7 +126,7 @@ class VoiceInputActivity : Activity(), RecognitionListener {
         val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
         val text = list?.firstOrNull()?.trim().orEmpty()
         if (text.isNotEmpty()) {
-            VoiceBridge.deliver(text)
+            VoiceBridge.deliver?.invoke(text)
             Toast.makeText(this, "已识别：$text", Toast.LENGTH_SHORT).show()
         } else {
             Toast.makeText(this, "没有识别到文字", Toast.LENGTH_SHORT).show()
