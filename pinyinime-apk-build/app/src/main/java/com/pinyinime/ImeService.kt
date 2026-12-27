@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -88,6 +89,11 @@ import android.widget.Toast
  * 新增 ClipboardBoard（前台监听系统剪贴板、内存历史 12 条、去重/截断/清空），
  * 键盘新增 CLIPBOARD 页与 📋 入口，点击历史条目走 onText 上屏
  * （中文态会先提交未上屏拼音）。4 行高度与 IME 窗口高度均不变。
+ *
+ * 【阶段十三 · v1.0.7 交互 + 视觉精修】退格键长按上滑触发 onClearAllInput：
+ * 先清拼音缓存/composing，再 deleteSurroundingText 清空输入框全部内容，
+ * 失败兜底 selectAll + commitText("")；键盘改为 10dp 圆角白键 + 浅描边 +
+ * 中黑体字母、微信绿动作键、与候选栏同色系分层，4 行结构/权重/窗口高度不变。
  *
  * 配置（候选数、字号）走 SharedPreferences，由 SettingsActivity 写入。
  * 【沙盒不可验证，需本地 Android Studio 验证】
@@ -188,6 +194,8 @@ class ImeService : InputMethodService() {
                 clipboardProvider = { this@ImeService.clipboard.history() }
                 onClipboardItem = { text -> this@ImeService.onText(text) }
                 onClipboardClear = { this@ImeService.clipboard.clear() }
+                // 阶段十三：退格键上滑清空整个输入框
+                onClearAllInput = { this@ImeService.onClearAllInput() }
             }
         }
         if (inputRoot == null) {
@@ -335,6 +343,39 @@ class ImeService : InputMethodService() {
     private fun onText(text: String) {
         if (chineseMode && session.state().buffer.isNotEmpty()) commitRawBuffer()
         currentInputConnection?.commitText(text, 1)
+    }
+
+    /**
+     * 阶段十三 · 退格键上滑：清空当前输入框**全部内容**（不只是 composing 拼音）。
+     *
+     * 顺序：先清掉拼音缓存/composing，避免 deleteSurroundingText 与 composing
+     * 区域冲突；再用 InputConnection 的 getTextBeforeCursor/getTextAfterCursor
+     * 取光标两侧实际文本长度，deleteSurroundingText(before, after) 一次删净。
+     * 部分 App（WebView/自定义 InputConnection）对 deleteSurroundingText 支持不全，
+     * 因此空文本或异常时兜底 selectAll + commitText("")，并全程 try/catch 不崩。
+     */
+    private fun onClearAllInput() {
+        if (session.state().buffer.isNotEmpty()) session.reset()
+        val ic = currentInputConnection ?: return
+        currentInputConnection?.setComposingText("", 1)
+        try {
+            val before = ic.getTextBeforeCursor(100000, 0)?.length ?: 0
+            val after = ic.getTextAfterCursor(100000, 0)?.length ?: 0
+            if (before + after > 0) {
+                ic.deleteSurroundingText(before, after)
+            } else {
+                ic.performContextMenuAction(android.R.id.selectAll)
+                ic.commitText("", 1)
+            }
+        } catch (e: Exception) {
+            try {
+                ic.performContextMenuAction(android.R.id.selectAll)
+                ic.commitText("", 1)
+            } catch (ignored: Exception) {
+                Log.d("PinyinIME", "清空输入框兜底失败: ${ignored.message}")
+            }
+        }
+        applyComposingAndRender(session.state())
     }
 
     /** 空格：编辑态且有候选选高亮（默认首项），无候选原样拼音上屏；否则打空格。 */

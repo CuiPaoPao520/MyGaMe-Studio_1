@@ -38,6 +38,10 @@ import android.widget.TextView
  *   X 清空拼音 / "< 1/5 >" 翻页 / "∨"(点后变 "∧") 展开·收起更多候选 /
  *   "收起" 收起键盘。删掉形似 V/v 的混淆箭头，语义与图标说明一一对应。
  *
+ * 【阶段十三 · 视觉精修】背景 #F5F6F8 与键盘 #E9ECF2 同色系分层；
+ * 首项高亮改 9dp 圆角胶囊 + 浅绿描边、翻页箭头统一微信绿、
+ * 拼音串用柔和深灰中黑体；56dp 高度与常驻 VISIBLE 不变。
+ *
  * 只渲染 SessionState 快照，不算候选；点击回调交给 ImeSession 处理。
  * 字号/候选数仍由 SharedPreferences 经 applyConfig 热更新。
  */
@@ -75,15 +79,19 @@ class CandidateBar @JvmOverloads constructor(
 
     companion object {
         /** 截图复刻：首项微信绿粗体 + 浅绿圆角底，而非蓝底白字。 */
+        /* 阶段十三：候选栏 #F5F6F8 + 键盘 #E9ECF2 同色系分层，
+         * 翻页箭头/首项/动作键统一微信绿，整体更协调通透。 */
         private const val COLOR_FIRST = "#07C160"
         private const val COLOR_FIRST_BG = "#E8F8EF"
+        private const val COLOR_FIRST_BORDER = "#BFEAD2"
         private const val COLOR_FIRST_PRESSED = "#CDEEDD"
-        private const val COLOR_BG = "#F2F3F5"
+        private const val COLOR_BG = "#F5F6F8"
         private const val COLOR_TEXT = "#1C1C1E"
+        private const val COLOR_PINYIN = "#4A5058"
         private const val COLOR_HINT = "#8A8F98"
-        private const val COLOR_ACCENT = "#007AFF"
+        private const val COLOR_ACCENT = "#07C160"
         private const val COLOR_PRESSED = "#E8EAF0"
-        private const val COLOR_DIVIDER = "#E3E6EB"
+        private const val COLOR_DIVIDER = "#E3E7EE"
         private const val BAR_HEIGHT_DP = 56
         private const val PINYIN_ROW_DP = 20
         private const val CANDIDATE_ROW_DP = 36
@@ -105,7 +113,8 @@ class CandidateBar @JvmOverloads constructor(
         }
         pinyinLabel.apply {
             textSize = 13f
-            setTextColor(Color.parseColor(COLOR_TEXT))
+            setTextColor(Color.parseColor(COLOR_PINYIN))
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
             gravity = Gravity.CENTER_VERTICAL
             isSingleLine = true
             isClickable = true
@@ -170,7 +179,8 @@ class CandidateBar @JvmOverloads constructor(
     private fun pressedBackground(first: Boolean): StateListDrawable {
         fun gd(color: String) = GradientDrawable().apply {
             setColor(Color.parseColor(color))
-            cornerRadius = dp(6).toFloat()
+            cornerRadius = dp(9).toFloat()          // 阶段十三：更圆润的胶囊高亮
+            if (first) setStroke(1, Color.parseColor(COLOR_FIRST_BORDER))
         }
         val normal = if (first) COLOR_FIRST_BG else "#00000000"
         val pressed = if (first) COLOR_FIRST_PRESSED else COLOR_PRESSED
@@ -195,6 +205,7 @@ class CandidateBar @JvmOverloads constructor(
         for (i in 0 until count) {
             val v = TextView(context).apply {
                 textSize = fontSize
+                setTypeface(Typeface.create("sans-serif", Typeface.NORMAL))
                 gravity = Gravity.CENTER
                 isSingleLine = true
                 isClickable = true
@@ -258,7 +269,8 @@ class CandidateBar @JvmOverloads constructor(
                 val hot = i == 0 || (!expanded && i == state.highlight)
                 v.background = pressedBackground(hot)
                 v.setTextColor(Color.parseColor(if (hot) COLOR_FIRST else COLOR_TEXT))
-                v.setTypeface(null, if (hot) Typeface.BOLD else Typeface.NORMAL)
+                v.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL),
+                    if (hot) Typeface.BOLD else Typeface.NORMAL)
                 v.visibility = VISIBLE
                 divider?.visibility = if (i < words.size - 1) VISIBLE else GONE
             } else {

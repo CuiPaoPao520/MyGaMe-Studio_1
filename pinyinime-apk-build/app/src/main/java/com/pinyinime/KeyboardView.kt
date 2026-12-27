@@ -2,6 +2,7 @@ package com.pinyinime
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
@@ -21,7 +22,9 @@ import android.widget.TextView
  *
  * 纯 View（LinearLayout + TextView 作按键），无 XML 布局、无第三方库、
  * 不用 KeyboardView。视觉用代码构造 GradientDrawable + StateListDrawable：
- * 白圆角键 + 按压变深、功能键灰、回车/发送蓝、键盘底浅灰。
+ * 白圆角键 + 按压变深、功能键浅灰、动作键微信绿、键盘底柔和浅灰。
+ * 【阶段十三 · 视觉精修】10dp 圆角 + 1px 浅描边 + 轻微 elevation、中黑体字母、
+ * 候选栏与键盘同色系分层、动作键与候选首项统一微信绿；4 行结构与窗口高度不变。
  *
  * 【阶段六 · 键盘/中英/符号切换深度打磨，对标微信输入法】
  *  - 三页状态：LETTERS（4 行 QWERTY）/ SYMBOLS（数字 + 中文标点 + 常用符号）
@@ -81,6 +84,12 @@ class MinimalKeyboardView @JvmOverloads constructor(
     var onClipboardClear: (() -> Unit)? = null
     /** 阶段十二：剪贴板历史快照（由 ImeService 的 ClipboardBoard 提供）。 */
     var clipboardProvider: (() -> List<String>)? = null
+    /**
+     * 阶段十三：长按退格键继续**上滑** → 清空当前输入框全部内容
+     * （ImeService 走 deleteSurroundingText，失败兜底 selectAll + commitText("")）。
+     * 只在一次手势里触发一次，且触发后停止连删、不再补一次普通删除。
+     */
+    var onClearAllInput: (() -> Unit)? = null
 
     companion object {
         private const val ROW1 = "qwertyuiop"
@@ -112,15 +121,25 @@ class MinimalKeyboardView @JvmOverloads constructor(
         /** 阶段九：表情键弹窗的常用 emoji（截图复刻的 😀 键）。 */
         private val EMOJIS = listOf("😀", "😂", "🤣", "😊", "😍", "👍", "🎉", "🙏", "😭", "😅")
 
-        private const val COLOR_BG = "#D1D5DB"
+        /* 阶段十三 · 视觉打磨配色：候选栏 #F5F6F8 / 键盘 #E9ECF2 形成柔和层次，
+         * 字母键纯白 + 1px 浅描边模拟 iOS 轻微立体感，功能键降饱和浅灰，
+         * 动作键改用与候选首项呼应的微信绿，整体更干净通透。 */
+        private const val COLOR_BG = "#E9ECF2"
         private const val COLOR_KEY = "#FFFFFF"
-        private const val COLOR_KEY_PRESSED = "#D9DDE4"
-        private const val COLOR_FUNC = "#ADB4BF"
-        private const val COLOR_FUNC_PRESSED = "#8E97A5"
-        private const val COLOR_ACCENT = "#007AFF"
-        private const val COLOR_ACCENT_PRESSED = "#0057C2"
+        private const val COLOR_KEY_PRESSED = "#E1E6EF"
+        private const val COLOR_FUNC = "#C7CEDB"
+        private const val COLOR_FUNC_PRESSED = "#AEB8C8"
+        private const val COLOR_ACCENT = "#07C160"
+        private const val COLOR_ACCENT_PRESSED = "#059B4E"
         private const val COLOR_TEXT = "#1C1C1E"
+        private const val COLOR_HINT = "#8A8F98"
         private const val COLOR_ACCENT_TEXT = "#FFFFFF"
+        private const val COLOR_KEY_STROKE = "#E3E7EE"
+        private const val COLOR_DIVIDER = "#DDE2EA"
+        private const val CORNER_DP = 10
+        /* 阶段十三：退格键上滑手势阈值（dp）。HINT 起显示提示气泡，CLEAR 触发清空。 */
+        private const val SWIPE_HINT_DP = 16
+        private const val SWIPE_CLEAR_DP = 40
     }
 
     /** 阶段十二：CLIPBOARD 为剪贴板历史页，仍是同一套 4 行结构，窗口高度不变。 */
@@ -146,7 +165,12 @@ class MinimalKeyboardView @JvmOverloads constructor(
     private val repeatHandler = Handler(Looper.getMainLooper())
     private var repeatRunnable: Runnable? = null
     private var longPopup: PopupWindow? = null
+    private var swipePopup: PopupWindow? = null
     private var lastShiftClickMs = 0L
+    /** 阶段十三：一次手势内的状态，按下时复位。 */
+    private var backspaceDownY = 0f
+    private var swipeHintShown = false
+    private var swipeFired = false
 
     init {
         orientation = VERTICAL
@@ -236,7 +260,9 @@ class MinimalKeyboardView @JvmOverloads constructor(
         }
         fun gd(color: String) = GradientDrawable().apply {
             setColor(Color.parseColor(color))
-            cornerRadius = dp(8).toFloat()
+            cornerRadius = dp(CORNER_DP).toFloat()
+            // 字母键用 1px 浅描边替代生硬阴影，浅色下更有「悬浮白键」质感
+            if (face == Face.LETTER) setStroke(1, Color.parseColor(COLOR_KEY_STROKE))
         }
         return StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_pressed), gd(pressed))
@@ -252,8 +278,20 @@ class MinimalKeyboardView @JvmOverloads constructor(
             gravity = Gravity.CENTER
             isClickable = true
             isFocusable = false
-            setTextColor(Color.parseColor(if (face == Face.ACCENT) COLOR_ACCENT_TEXT else COLOR_TEXT))
+            setTextColor(Color.parseColor(when (face) {
+                Face.ACCENT -> COLOR_ACCENT_TEXT
+                else -> COLOR_TEXT
+            }))
+            // 阶段十三：字母键中黑体、动作键粗体，功能键常规；键面层次更精致
+            typeface = when (face) {
+                Face.LETTER -> Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                Face.ACCENT -> Typeface.create("sans-serif-medium", Typeface.BOLD)
+                else -> Typeface.create("sans-serif", Typeface.NORMAL)
+            }
+            letterSpacing = 0.01f
             background = keyDrawable(face)
+            // 轻微 elevation 让白键在浅灰底上更立体；描边 drawable 保证无 ROM 阴影差异
+            elevation = dp(1).toFloat()
             layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, weight).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
@@ -512,32 +550,99 @@ class MinimalKeyboardView @JvmOverloads constructor(
         longPopup = null
     }
 
-    /** 退格键：按下立即删一次，400ms 后每 70ms 连删，抬起/取消停止。 */
+    /**
+     * 阶段十三 · 退格键三态交互：
+     *  - 按下：立即删一次，400ms 后每 70ms 连删（原行为完整保留）；
+     *  - 长按期间**上滑** ≥ 16dp：键上方浮出「↑ 上滑清空」提示气泡，
+     *    继续上滑 ≥ 40dp：立即停止连删、触发 onClearAllInput 清空整个输入框，
+     *    气泡变「已清空」，一次手势只触发一次；
+     *  - 抬起/取消：停止连删、收起提示；已触发清空时不再补一次普通删除。
+     */
     private fun backspaceKey(weight: Float): TextView {
         val v = makeKey("⌫", weight, Face.FUNCTION, 22f)
+        v.contentDescription = "退格，长按连续删除，上滑清空输入框"
         v.setOnTouchListener { view, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
+                    backspaceDownY = event.y
+                    swipeHintShown = false
+                    swipeFired = false
                     view.isPressed = true
                     onBackspace?.invoke()
                     val r = object : Runnable {
                         override fun run() {
-                            onBackspace?.invoke()
-                            repeatHandler.postDelayed(this, 70L)
+                            if (!swipeFired) {
+                                onBackspace?.invoke()
+                                repeatHandler.postDelayed(this, 70L)
+                            }
                         }
                     }
                     repeatRunnable = r
                     repeatHandler.postDelayed(r, 400L)
                 }
+                MotionEvent.ACTION_MOVE -> {
+                    val up = backspaceDownY - event.y
+                    if (!swipeFired && up >= dp(SWIPE_HINT_DP) && !swipeHintShown) {
+                        swipeHintShown = true
+                        showSwipeHint(view, "↑ 上滑清空")
+                    }
+                    if (!swipeFired && up >= dp(SWIPE_CLEAR_DP)) {
+                        swipeFired = true
+                        stopRepeat()
+                        view.isPressed = false
+                        showSwipeHint(view, "已清空")
+                        onClearAllInput?.invoke()
+                        dismissSwipeHintSoon()
+                    }
+                }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     stopRepeat()
                     view.isPressed = false
-                    if (event.action == MotionEvent.ACTION_UP) view.performClick()
+                    dismissSwipeHintSoon()
+                    if (event.action == MotionEvent.ACTION_UP && !swipeFired) view.performClick()
                 }
             }
             true
         }
         return v
+    }
+
+    /** 阶段十三：退格键上方的圆角深灰提示气泡，非 focusable，不抢 IME 焦点。 */
+    private fun showSwipeHint(anchor: View, text: String) {
+        val existing = swipePopup
+        if (existing != null) {
+            val tv = existing.contentView as? TextView
+            tv?.text = text
+            return
+        }
+        val bubble = TextView(context).apply {
+            this.text = text
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor(COLOR_ACCENT_TEXT))
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#3C4149"))
+                cornerRadius = dp(CORNER_DP).toFloat()
+            }
+        }
+        val popup = PopupWindow(
+            bubble, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, false
+        ).apply {
+            isOutsideTouchable = false
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        }
+        popup.showAsDropDown(anchor, 0, -dp(58))
+        swipePopup = popup
+    }
+
+    /** 阶段十三：抬手/触发后给一点时间看清提示，再收起气泡。 */
+    private fun dismissSwipeHintSoon() {
+        val popup = swipePopup ?: return
+        repeatHandler.postDelayed({
+            popup.dismiss()
+            if (swipePopup == popup) swipePopup = null
+        }, 650L)
     }
 
     private fun stopRepeat() {
@@ -568,6 +673,8 @@ class MinimalKeyboardView @JvmOverloads constructor(
     override fun onDetachedFromWindow() {
         stopRepeat()
         dismissLongPopup()
+        swipePopup?.dismiss()
+        swipePopup = null
         super.onDetachedFromWindow()
     }
 }
