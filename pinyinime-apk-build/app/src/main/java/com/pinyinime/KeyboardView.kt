@@ -9,6 +9,9 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Handler
 import android.os.Looper
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.RelativeSizeSpan
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -130,11 +133,13 @@ class MinimalKeyboardView @JvmOverloads constructor(
         /* 阶段十三 · 视觉打磨配色：候选栏 #F5F6F8 / 键盘 #E9ECF2 形成柔和层次，
          * 字母键纯白 + 1px 浅描边模拟 iOS 轻微立体感，功能键降饱和浅灰，
          * 动作键改用与候选首项呼应的微信绿，整体更干净通透。 */
-        private const val COLOR_BG = "#E9ECF2"
+        /* 阶段十五：按真机截图复刻 —— 键盘底 #E8EAF1（浅灰紫）、功能键 #C6CBD8
+         * 偏灰蓝、白键带描边与轻阴影，整体更接近截图里的 iOS/微信观感。 */
+        private const val COLOR_BG = "#E8EAF1"
         private const val COLOR_KEY = "#FFFFFF"
         private const val COLOR_KEY_PRESSED = "#E1E6EF"
-        private const val COLOR_FUNC = "#C7CEDB"
-        private const val COLOR_FUNC_PRESSED = "#AEB8C8"
+        private const val COLOR_FUNC = "#C6CBD8"
+        private const val COLOR_FUNC_PRESSED = "#AEB6C6"
         private const val COLOR_ACCENT = "#07C160"
         private const val COLOR_ACCENT_PRESSED = "#059B4E"
         private const val COLOR_TEXT = "#1C1C1E"
@@ -158,8 +163,9 @@ class MinimalKeyboardView @JvmOverloads constructor(
     private var shiftOn = false
     private var shiftLocked = false
     private var page = Page.LETTERS
-    /** 阶段十一：动作键由 EditorInfo 动态决定（发送/搜索/前往/回车），不再固定「确定」。 */
-    private var enterLabel = "回车"
+    /** 阶段十一：动作键由 EditorInfo 动态决定（发送/搜索/前往/换行），不再固定「确定」。
+     *  阶段十五：无 action 时默认「换行」，对齐截图右下角。 */
+    private var enterLabel = "换行"
     /** 阶段八：空格键动态文案（中文编辑态有候选时显示「选词」）。切页重建后仍保留。 */
     private var spaceLabel = "空格"
 
@@ -169,6 +175,8 @@ class MinimalKeyboardView @JvmOverloads constructor(
     private var modeKey: TextView? = null
     private var enterKey: TextView? = null
     private var spaceKey: TextView? = null
+    /** 阶段十五：工具栏 😀 圆按钮复用功能行 emoji 键作弹窗锚点。 */
+    private var emojiAnchor: TextView? = null
 
     private val repeatHandler = Handler(Looper.getMainLooper())
     private var repeatRunnable: Runnable? = null
@@ -193,9 +201,16 @@ class MinimalKeyboardView @JvmOverloads constructor(
 
     // ---------- 对外接口 ----------
 
+    /** 阶段十五：顶部工具栏圆按钮的公开动作，全部复用已有页/弹窗/模式逻辑，无空入口。 */
+    fun openSymbolsPage() { page = Page.SYMBOLS; buildRows() }
+    fun openClipboardPage() { page = Page.CLIPBOARD; buildRows() }
+    fun showEmojiPicker() { emojiAnchor?.let { showLongPopup(it, EMOJIS) } }
+    /** 复用「中/英」键的点击链路，保证 onModeChanged 与 ImeService 双向同步。 */
+    fun toggleChineseMode() { modeKey?.performClick() }
+
     /** 由 ImeService.onStartInput 依 EditorInfo.imeOptions 注入回车/发送/搜索等文字。 */
     fun setEnterLabel(label: String) {
-        enterLabel = if (label.isEmpty()) "回车" else label
+        enterLabel = if (label.isEmpty()) "换行" else label
         enterKey?.text = enterLabel
     }
 
@@ -480,41 +495,44 @@ class MinimalKeyboardView @JvmOverloads constructor(
 
     /**
      * 阶段九 · 截图复刻功能行（三页共用、总权重仍为 10、窗口高度不变）：
-     * 123 / 😀 表情 / 📋 剪贴板 / ，逗号 / 空格（阶段十一：无语音实现，隐藏麦克风图标，
-     * 仅保留动态「选词/空格」文案 + 长按切输入法）/ 中英 / 动作键（动态文案，长按换行）。
-     * 阶段十二：新增 📋 独立入口，权重重算后各行总权重仍为 10.0。
+     * 阶段十五 · 按截图复刻为 6 键：123 / 😀 / 逗号复合键 / 宽空格 / 中英复合键 /
+     * 动作键（默认「换行」，依 EditorInfo 动态变发送·搜索·前往）。
+     * 📋 剪贴板入口上移到顶部圆形工具栏，功能行不再占位。
+     * 总权重 1.4+1.1+1.1+3.4+1.4+1.6 = 10.0，与其余各行一致，窗口高度恒定。
      */
     private fun buildFunctionRow(pageSwitchLabel: String, pageSwitch: () -> Unit) {
         addRow { row ->
-            val sym = makeKey(pageSwitchLabel, 1.3f, Face.FUNCTION, 16f)
+            val sym = makeKey(pageSwitchLabel, 1.4f, Face.FUNCTION, 17f)
             sym.setOnClickListener { pageSwitch(); buildRows() }
             row.addView(sym)
 
             val emoji = makeKey("😀", 1.1f, Face.FUNCTION, 18f)
-            emoji.setOnClickListener { showLongPopup(emoji, EMOJIS) }  // 复用字符选择弹窗
+            emoji.contentDescription = "表情，弹出常用 emoji"
+            emoji.setOnClickListener { showLongPopup(emoji, EMOJIS) }
+            emojiAnchor = emoji                 // 工具栏 😀 圆按钮复用此锚点
             row.addView(emoji)
 
-            val clipboard = makeKey("📋", 1.1f, Face.FUNCTION, 17f)
-            clipboard.contentDescription = "剪贴板，查看最近复制的文本"
-            clipboard.setOnClickListener { page = Page.CLIPBOARD; buildRows() }
-            row.addView(clipboard)
-
-            val comma = makeKey("，", 0.9f, Face.FUNCTION, 18f)
+            // 截图里的「，」复合键：白底上下两行小字，点击出中文逗号，
+            // 长按弹「，/。」选择；不做无实现的麦克风图标。
+            val comma = makeKey("，\n。", 1.1f, Face.LETTER, 15f)
+            comma.contentDescription = "中文逗号，长按选择句号"
             comma.setOnClickListener { onText?.invoke("，") }
+            comma.isLongClickable = true
+            comma.setOnLongClickListener { showLongPopup(comma, listOf("，", "。")); true }
             row.addView(comma)
 
-            val space = makeKey(spaceLabel, 3.5f, Face.LETTER, 17f)
+            val space = makeKey(spaceLabel, 3.4f, Face.LETTER, 17f)
             space.setOnClickListener { onSpace?.invoke() }
             space.isLongClickable = true
             space.setOnLongClickListener { onSwitchKeyboard?.invoke(); true }
+            space.contentDescription = "空格，编辑态选词，长按切换输入法"
             spaceKey = space
             // 阶段十一：麦克风图标已隐藏（没有语音输入实现，避免点不动误导）。
-            // 空格键自身就是完整可点区域，不再叠加任何容器层。
             row.addView(space)
 
-            row.addView(modeKey(1.0f))
+            row.addView(modeKey(1.4f))
 
-            val enter = makeKey(enterLabel, 1.1f, Face.FUNCTION, 17f)
+            val enter = makeKey(enterLabel, 1.6f, Face.FUNCTION, 16f)
             enter.setOnClickListener { onEnter?.invoke() }
             enter.isLongClickable = true
             enter.setOnLongClickListener { onEnterLongPress?.invoke(); true }
@@ -523,9 +541,20 @@ class MinimalKeyboardView @JvmOverloads constructor(
         }
     }
 
+    /** 阶段十五：截图里的「中/英」复合键 —— 当前模式大字、另一模式小字，白底。 */
+    private fun modeLabel(): SpannableString {
+        val big = if (chineseMode) "中" else "英"
+        val small = if (chineseMode) "英" else "中"
+        val s = SpannableString(big + small)
+        s.setSpan(RelativeSizeSpan(0.55f), 1, 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return s
+    }
+
     /** 中/英键：只刷新文字与大小写，不重建整页，避免键盘闪烁。 */
     private fun modeKey(weight: Float = 1.5f): TextView {
-        val v = makeKey(if (chineseMode) "中" else "英", weight, Face.FUNCTION, 18f)
+        val v = makeKey(modeLabel().toString(), weight, Face.LETTER, 18f).apply {
+            text = modeLabel()
+        }
         v.setOnClickListener {
             chineseMode = !chineseMode
             if (!chineseMode) {
@@ -726,7 +755,7 @@ class MinimalKeyboardView @JvmOverloads constructor(
     }
 
     private fun refreshMode() {
-        modeKey?.text = if (chineseMode) "中" else "英"
+        modeKey?.text = modeLabel()   // 阶段十五：当前模式大字、另一模式小字
     }
 
     override fun onDetachedFromWindow() {

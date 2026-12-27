@@ -10,6 +10,7 @@ import android.text.TextUtils
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.View
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -22,11 +23,11 @@ import android.widget.TextView
  * (onCreateCandidatesView) 返回 null 已关闭。候选栏与键盘同属一个 IME
  * 窗口，总高度恒定，应用输入框不会被二次 resize 遮挡。
  *
- * 关键约束：**高度恒定 56dp 且常驻 VISIBLE**，无候选 / 英文模式只换文案，
+ * 关键约束：**高度恒定 80dp 且常驻 VISIBLE**，无候选 / 英文模式只换文案，
  * 绝不 GONE 或改 LayoutParams，否则 IME 窗口高度变化会让输入框跳动。
  *
- * 【阶段九 · 截图复刻】两行结构，总高 56dp 恒定：
- *  - 上段 20dp 拼音行：左侧显示分音节拼音（shi'y'ti'yan'd'g，来自
+ * 【阶段九 · 截图复刻】两行结构（阶段十五上段扩高，总高 80dp 恒定）：
+ *  - 上段（阶段十五 44dp）拼音行：左侧显示分音节拼音（shi'y'ti'yan'd'g，来自
  *    SessionState.displayPinyin），点击即清空；右侧 "< 1/7 >" 翻页、
  *    「✕」清空、「∨」展开全部候选、「⌄」收起键盘；
  *  - 下段 36dp 候选行：HorizontalScrollView 横滑候选（对齐微信），
@@ -40,7 +41,13 @@ import android.widget.TextView
  *
  * 【阶段十三 · 视觉精修】背景 #F5F6F8 与键盘 #E9ECF2 同色系分层；
  * 首项高亮改 9dp 圆角胶囊 + 浅绿描边、翻页箭头统一微信绿、
- * 拼音串用柔和深灰中黑体；56dp 高度与常驻 VISIBLE 不变。
+ * 拼音串用柔和深灰中黑体；高度与常驻 VISIBLE 不变。
+ *
+ * 【阶段十五 · 按截图复刻顶部圆形工具栏】上段由 20dp 拼音行扩为 44dp
+ * 「工具栏/拼音行」复合层：空闲时显示 6 个白色圆形图标（＋📋😀123 文A ∨，
+ * 全部有真实交互），输入拼音时切成拼音串 + 翻页/清空/展开/收起控件；
+ * 两层同容器切换 visibility，总高恒定为 80dp（44+36），输入框不跳动。
+ * 背景 #EFF1F5 与键盘 #E8EAF1 同色系，圆标纯白 + 按压变灰。
  *
  * 只渲染 SessionState 快照，不算候选；点击回调交给 ImeSession 处理。
  * 字号/候选数仍由 SharedPreferences 经 applyConfig 热更新。
@@ -60,8 +67,17 @@ class CandidateBar @JvmOverloads constructor(
     var onHide: (() -> Unit)? = null
     /** ∨ 展开/收起全部候选，由 ImeService 切换后重新 render。 */
     var onExpand: (() -> Unit)? = null
+    /** 阶段十五：顶部圆形工具栏 6 个入口，全部有真实交互，无空按钮。 */
+    var onOpenSettings: (() -> Unit)? = null
+    var onOpenClipboard: (() -> Unit)? = null
+    var onOpenEmoji: (() -> Unit)? = null
+    var onOpenSymbols: (() -> Unit)? = null
+    var onToggleChinese: (() -> Unit)? = null
 
     private val pinyinLabel = TextView(context)
+    /** 顶部 44dp 复合层：输入拼音时显示拼音行，空闲时显示圆形工具栏。 */
+    private lateinit var pinyinRow: LinearLayout
+    private lateinit var toolRow: LinearLayout
     private val candidateRow = LinearLayout(context)
     private val candidateLabels = ArrayList<TextView>()
     private val dividers = ArrayList<View>()
@@ -85,16 +101,21 @@ class CandidateBar @JvmOverloads constructor(
         private const val COLOR_FIRST_BG = "#E8F8EF"
         private const val COLOR_FIRST_BORDER = "#BFEAD2"
         private const val COLOR_FIRST_PRESSED = "#CDEEDD"
-        private const val COLOR_BG = "#F5F6F8"
+        private const val COLOR_BG = "#EFF1F5"
+        private const val COLOR_TOOL = "#FFFFFF"
+        private const val COLOR_TOOL_PRESSED = "#DCE0E8"
         private const val COLOR_TEXT = "#1C1C1E"
         private const val COLOR_PINYIN = "#4A5058"
         private const val COLOR_HINT = "#8A8F98"
         private const val COLOR_ACCENT = "#07C160"
         private const val COLOR_PRESSED = "#E8EAF0"
         private const val COLOR_DIVIDER = "#E3E7EE"
-        private const val BAR_HEIGHT_DP = 56
-        private const val PINYIN_ROW_DP = 20
+        /* 阶段十五：按截图复刻顶部圆形图标工具栏行。上段 44dp 是「工具栏 / 拼音行」
+         * 复合层（两者同容器切换显示，高度恒定），下段 36dp 候选行不变，总高 80dp。 */
+        private const val BAR_HEIGHT_DP = 80
+        private const val PINYIN_ROW_DP = 44
         private const val CANDIDATE_ROW_DP = 36
+        private const val TOOL_ICON_DP = 36
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
@@ -106,11 +127,18 @@ class CandidateBar @JvmOverloads constructor(
         setBackgroundColor(Color.parseColor(COLOR_BG))
         setPadding(dp(6), 0, dp(4), 0)
 
-        // ---------- 上段：拼音行（复刻截图 shi'y'ti'yan'd'g 独占一行） ----------
-        val pinyinRow = LinearLayout(context).apply {
+        // ---------- 上段 44dp：圆形工具栏 / 拼音行复合层（截图复刻） ----------
+        // 两者叠在同一个固定高度 FrameLayout 内，只切 visibility，绝不改窗口高度。
+        val topLayer = FrameLayout(context)
+        pinyinRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        toolRow = buildToolRow()
+        topLayer.addView(toolRow, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        topLayer.addView(pinyinRow, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         pinyinLabel.apply {
             textSize = 13f
             setTextColor(Color.parseColor(COLOR_PINYIN))
@@ -137,7 +165,7 @@ class CandidateBar @JvmOverloads constructor(
             pinyinRow.addView(v, LayoutParams(dp(24), LayoutParams.MATCH_PARENT))
         }
         pinyinRow.addView(hideButton, LayoutParams(dp(32), LayoutParams.MATCH_PARENT))
-        addView(pinyinRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(PINYIN_ROW_DP)))
+        addView(topLayer, LayoutParams(LayoutParams.MATCH_PARENT, dp(PINYIN_ROW_DP)))
 
         // ---------- 下段：横滑候选行（复刻截图首项绿色高亮） ----------
         candidateRow.apply {
@@ -159,6 +187,54 @@ class CandidateBar @JvmOverloads constructor(
         clearButton.setOnClickListener { onClear?.invoke() }
         expandButton.setOnClickListener { onExpand?.invoke() }
         hideButton.setOnClickListener { onHide?.invoke() }
+    }
+
+    /**
+     * 阶段十五：按截图复刻顶部一排**白色圆形图标按钮**（6 个，等权重横排）。
+     * 每个都有真实交互，未实现的图片/翻译/皮肤/手势入口不放假按钮：
+     *  ＋(微信绿)设置 / 📋剪贴板 / 😀表情 / 123符号页 / 文A中英切换 / ∨收起键盘。
+     * 圆形用 GradientDrawable(OVAL) + StateListDrawable 按压变灰，直径 36dp。
+     */
+    private fun buildToolRow(): LinearLayout {
+        val row = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val tools = listOf(
+            Triple("＋", "输入法设置", { onOpenSettings?.invoke() }),
+            Triple("📋", "剪贴板", { onOpenClipboard?.invoke() }),
+            Triple("😀", "表情", { onOpenEmoji?.invoke() }),
+            Triple("123", "符号数字页", { onOpenSymbols?.invoke() }),
+            Triple("文A", "中英切换", { onToggleChinese?.invoke() }),
+            Triple("∨", "收起键盘", { onHide?.invoke() })
+        )
+        for ((glyph, desc, action) in tools) {
+            val cell = LinearLayout(context).apply {
+                gravity = Gravity.CENTER
+                layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f)
+            }
+            val icon = TextView(context).apply {
+                text = glyph
+                textSize = if (glyph == "文A" || glyph == "123") 13f else 18f
+                gravity = Gravity.CENTER
+                isClickable = true
+                isFocusable = false
+                contentDescription = desc
+                setTextColor(Color.parseColor(if (glyph == "＋") COLOR_FIRST else COLOR_TEXT))
+                background = StateListDrawable().apply {
+                    fun oval(color: String) = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(Color.parseColor(color))
+                    }
+                    addState(intArrayOf(android.R.attr.state_pressed), oval(COLOR_TOOL_PRESSED))
+                    addState(intArrayOf(), oval(COLOR_TOOL))
+                }
+                setOnClickListener { action() }
+            }
+            cell.addView(icon, LayoutParams(dp(TOOL_ICON_DP), dp(TOOL_ICON_DP)))
+            row.addView(cell)
+        }
+        return row
     }
 
     /** 小控件工厂：统一字号/居中/可点击/文字色，并带明确的图标语义说明。 */
@@ -253,6 +329,10 @@ class CandidateBar @JvmOverloads constructor(
      * 高度与 visibility 恒定：无输入时拼音行显示「拼音 / 英文」提示，候选位留空。
      */
     fun render(state: SessionState) {
+        // 阶段十五：顶部复合层只切 visibility，44dp 高度恒定，IME 窗口不 resize。
+        val editing = state.buffer.isNotEmpty()
+        pinyinRow.visibility = if (editing) VISIBLE else GONE
+        toolRow.visibility = if (editing) GONE else VISIBLE
         pinyinLabel.text = when {
             state.buffer.isEmpty() -> if (chineseMode) "拼音" else "英文"
             state.displayPinyin.isNotEmpty() -> state.displayPinyin

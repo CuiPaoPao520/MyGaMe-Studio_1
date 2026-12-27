@@ -1,6 +1,7 @@
 package com.pinyinime
 
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Color
 import android.inputmethodservice.InputMethodService
@@ -100,6 +101,12 @@ import android.widget.Toast
  * （300ms、开关可关、失败不影响输入）；设置页补齐三个开关。
  * 词库、核心算法、composing 策略、窗口高度均不变。
  *
+ * 【阶段十五 · v1.0.9 按截图复刻布局风格】顶部圆形工具栏（＋📋😀123 文A ∨）
+ * 与拼音行共用 44dp 复合层，候选栏总高 80dp 恒定；键盘功能行改 6 键
+ * （123/😀/，。复合/宽空格/中英复合/换行），功能键灰蓝、底色浅灰紫、
+ * 中英键大小字复合、动作键默认「换行」。窗口高度一次性变化后恒定，
+ * 输入框仍不被遮挡。
+ *
  * 配置（候选数、字号）走 SharedPreferences，由 SettingsActivity 写入。
  * 【沙盒不可验证，需本地 Android Studio 验证】
  */
@@ -186,6 +193,12 @@ class ImeService : InputMethodService() {
                 }
                 onExpand = { this@ImeService.onExpandCandidates() }
                 onHide = { this@ImeService.requestHideSelf(0) }
+                // 阶段十五：顶部圆形工具栏 6 入口，全部复用已有能力
+                onOpenSettings = { this@ImeService.openSettings() }
+                onOpenClipboard = { this@ImeService.keyboard?.openClipboardPage() }
+                onOpenEmoji = { this@ImeService.keyboard?.showEmojiPicker() }
+                onOpenSymbols = { this@ImeService.keyboard?.openSymbolsPage() }
+                onToggleChinese = { this@ImeService.keyboard?.toggleChineseMode() }
                 render(session.state())       // 创建即渲染，避免空白栏
             }
         }
@@ -210,13 +223,13 @@ class ImeService : InputMethodService() {
             }
         }
         if (inputRoot == null) {
-            // 阶段九：高度恒定 候选栏 56dp（拼音行 20 + 候选行 36）+ 键盘
-            // WRAP_CONTENT（4 行 × 50dp + padding）。不随「有无候选 / 展开态」变化，
-            // 应用窗口只被压缩一次，输入框不会被二次挤没。
-            val barHeight = (56 * resources.displayMetrics.density + 0.5f).toInt()
+            // 阶段十五：高度恒定 候选栏 80dp（工具栏/拼音行 44 + 候选行 36）+ 键盘
+            // WRAP_CONTENT（4 行 × 50dp + padding）。顶部复合层只切 visibility，
+            // 不随「有无候选 / 展开态 / 工具栏」变化，输入框不会被二次挤没。
+            val barHeight = (80 * resources.displayMetrics.density + 0.5f).toInt()
             inputRoot = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setBackgroundColor(Color.parseColor("#D1D5DB"))
+                setBackgroundColor(Color.parseColor("#E8EAF1"))
                 addView(candidateBar, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, barHeight))
                 addView(keyboard, LinearLayout.LayoutParams(
@@ -527,10 +540,21 @@ class ImeService : InputMethodService() {
     /**
      * 阶段十一 · 依 EditorInfo.imeOptions / actionId 决定动作键文字，不再固定「确定」：
      * 自定义 actionId 优先用 App 提供的 actionLabel；其次按 imeOptions 映射；
-     * 默认回落到「回车」。
+     * 默认回落到「换行」（阶段十五对齐截图）。
      */
+    /** 阶段十五：工具栏 ＋ 打开设置页；从 IME 起 Activity 需 NEW_TASK，失败只记日志。 */
+    private fun openSettings() {
+        try {
+            val intent = Intent(this, SettingsActivity::class.java)
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+        } catch (e: Exception) {
+            Log.d("PinyinIME", "打开设置失败: ${e.message}")
+        }
+    }
+
     private fun editorActionLabel(info: EditorInfo?): String {
-        if (info == null) return "回车"
+        if (info == null) return "换行"
         if (info.actionId != 0 && info.actionId != EditorInfo.IME_ACTION_NONE) {
             val custom = info.actionLabel?.toString()?.trim()
             if (!custom.isNullOrEmpty()) return custom
@@ -541,7 +565,7 @@ class ImeService : InputMethodService() {
             EditorInfo.IME_ACTION_GO -> "前往"
             EditorInfo.IME_ACTION_NEXT -> "下一步"
             EditorInfo.IME_ACTION_DONE -> "完成"
-            else -> "回车"
+            else -> "换行"   // 阶段十五：无 action 时对齐截图右下角「换行」
         }
     }
 
