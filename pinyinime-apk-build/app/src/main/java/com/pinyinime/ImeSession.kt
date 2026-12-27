@@ -169,15 +169,21 @@ class ImeSession(
             for (e in lex.lookup(plans, 200)) {
                 if (seen.add(e.word)) merged.add(e)
             }
+            // 阶段二十 · 卡顿修复：分片未就绪时直接跳过纠错/组句这两条放大链路
+            // （此时它们本就查不到候选），避免 UI 线程空跑 48 个变体 + 后台排队风暴；
+            // 分片加载完成后 ImeService 去抖调 refresh()，链路自动补齐，语义不回退。
+            val shardReady = lex.isShardReady(buffer)
             // 阶段十八：精确候选不足时才启用拼写纠错（错按邻键/漏字母/平翘舌混淆），
             // 保证正常输入不被纠错候选干扰；纠错候选降权，排在精确结果之后。
-            if (merged.size < 3) {
+            if (shardReady && merged.size < 3) {
                 for (e in FuzzyCorrector.correct(lex, splitter, plans, buffer)) {
                     if (seen.add(e.word)) merged.add(e)
                 }
             }
-            for (e in Composer.compose(lex, plans)) {
-                if (seen.add(e.word)) merged.add(e)
+            if (shardReady) {
+                for (e in Composer.compose(lex, plans)) {
+                    if (seen.add(e.word)) merged.add(e)
+                }
             }
             cands = boostByUserFreq(merged, userFreqProvider())
         }

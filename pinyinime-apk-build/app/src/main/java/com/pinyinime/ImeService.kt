@@ -14,6 +14,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.LinearLayout
 import android.widget.Toast
+import java.util.concurrent.Executors
 
 /**
  * ImeService.kt — 路线 A：InputMethodService 子类，系统级真 IME。
@@ -136,12 +137,24 @@ class ImeService : InputMethodService() {
         /** 阶段十八：上滑清空分批删除的单批字符数与最大轮数（小 IPC、不卡重写）。 */
         private const val CLEAR_CHUNK = 2048
         private const val CLEAR_MAX_ROUNDS = 16
+        /** 阶段二十：词库加载后台线程里预热的常用首字母分片（配合 Lexicon 的 pinned）。 */
+        private val PREFETCH_LETTERS = listOf("n", "s", "z", "c", "y", "j")
+        /** 阶段二十：分片加载完成后的候选刷新去抖（合并连续多次 onShardLoaded）。 */
+        private const val SHARD_REFRESH_DEBOUNCE_MS = 40L
     }
 
     @Volatile private var loadedLexicon: Lexicon? = null
     @Volatile private var lexiconLoaded = false
     private var loadingStarted = false
     private val mainHandler = Handler(Looper.getMainLooper())
+    /** 阶段二十：单线程后台执行器，专职解析分片；按键 UI 线程永不解析 assets。 */
+    private val shardExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "pinyinime-shard-loader").apply { isDaemon = true }
+    }
+    /** 阶段二十：分片就绪后去抖刷新候选，避免连续加载触发多次全量重算。 */
+    private val shardRefresh = Runnable {
+        if (lexiconLoaded) applyComposingAndRender(session.refresh())
+    }
 
     private lateinit var prefs: SharedPreferences
     /** 阶段八：用户词频（越用越准），SharedPreferences 异步落盘。 */
@@ -345,6 +358,8 @@ class ImeService : InputMethodService() {
     /** 阶段十二：服务销毁时注销剪贴板监听，避免泄漏。 */
     override fun onDestroy() {
         if (::clipboard.isInitialized) clipboard.stop()
+        mainHandler.removeCallbacks(shardRefresh)
+        shardExecutor.shutdownNow()
         VoiceBridge.clear()
         super.onDestroy()
     }
@@ -375,6 +390,15 @@ class ImeService : InputMethodService() {
                 Lexicon.load(this, ASSET)
             } catch (e: Exception) {
                 null
+            }
+            // 阶段二十：分片解析全部交给后台执行器，并预热常用首字母；
+            // 这段仍跑在 lexicon-loader 后台线程，不占按键的 UI 线程。
+            if (lex != null) {
+                lex.attachLoader(
+                    executor = { name -> shardExecutor.execute { lex.loadShardSync(name) } },
+                    onLoaded = { mainHandler.post { scheduleShardRefresh() } },
+                    prefetch = PREFETCH_LETTERS
+                )
             }
             loadedLexicon = lex
             lexiconLoaded = true
@@ -587,6 +611,16 @@ class ImeService : InputMethodService() {
      * 自定义 actionId 优先用 App 提供的 actionLabel；其次按 imeOptions 映射；
      * 默认回落到「换行」（阶段十五对齐截图）。
      */
+    /**
+     * 阶段二十：分片就绪 → 去抖一次候选刷新。
+     * 后台可能连续加载多片（预热的 6 片 + 动态片），若每片都全量重算候选
+     * 会造成无谓开销；40ms 内合并为一次 session.refresh()，闭环补上候选。
+     */
+    private fun scheduleShardRefresh() {
+        mainHandler.removeCallbacks(shardRefresh)
+        mainHandler.postDelayed(shardRefresh, SHARD_REFRESH_DEBOUNCE_MS)
+    }
+
     /**
      * 阶段十八 · 工具栏状态同步：键盘页与中英模式决定哪个圆标染绿。
      * LETTERS 页空闲时高亮品牌 ＋；英文模式优先高亮「文A」提示可切回中文。
