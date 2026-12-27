@@ -136,6 +136,8 @@ class ImeService : InputMethodService() {
         const val KEY_KEY_FACE_UPPER = "key_face_upper"
         /** 阶段二十一：繁体输出开关，由工具栏「繁」与设置页共同写入。 */
         const val KEY_TRADITIONAL_MODE = "traditional_mode"
+        /** 阶段二十三：输入记忆 / 自适应输入体验开关，设置页写入。 */
+        const val KEY_INPUT_MEMORY = "input_memory"
         private const val ASSET = "lexicon.txt"
         /** 阶段十八：上滑清空分批删除的单批字符数与最大轮数（小 IPC、不卡重写）。 */
         private const val CLEAR_CHUNK = 2048
@@ -168,6 +170,8 @@ class ImeService : InputMethodService() {
     private lateinit var userLex: UserLexicon
     /** 阶段十二：剪贴板历史（内存态），IME 前台期间监听系统剪贴板。 */
     private lateinit var clipboard: ClipboardBoard
+    /** 阶段二十三：输入记忆（拼音习惯 / 上下文接龙 / 自造词扩充）。 */
+    private lateinit var inputMemory: InputMemory
     private var candidateBar: CandidateBar? = null
     private var keyboard: MinimalKeyboardView? = null
     /** 阶段五：候选栏 + 键盘的共用根容器，二者处于同一个 InputView 窗口。 */
@@ -182,6 +186,8 @@ class ImeService : InputMethodService() {
     private var chineseMode = true
     /** 阶段二十一：繁体输出（工具栏「繁」切换，持久化，只影响上屏文本）。 */
     private var traditionalMode = false
+    /** 阶段二十三：输入记忆开关，applyConfig 热更新，避免每键读 prefs。 */
+    private var memoryEnabled = true
     private var editorInfo: EditorInfo? = null
     /** 阶段十四：中文态双击空格出句号的时间戳；其它路径一律复位避免误判。 */
     private var lastSpaceMs = 0L
@@ -191,9 +197,11 @@ class ImeService : InputMethodService() {
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         userLex = UserLexicon(this)
         clipboard = ClipboardBoard(this)
+        inputMemory = InputMemory(this)
         clipboard.start { mainHandler.post { keyboard?.refreshClipboard() } }
         chineseMode = prefs.getBoolean(KEY_CHINESE_MODE, true)  // 阶段八：记住上次中/英
         traditionalMode = prefs.getBoolean(KEY_TRADITIONAL_MODE, false)  // 阶段二十一
+        memoryEnabled = prefs.getBoolean(KEY_INPUT_MEMORY, true)          // 阶段二十三
         session = ImeSession(
             lexiconProvider = { if (lexiconLoaded) loadedLexicon else null },
             onCommit = { word ->
@@ -202,7 +210,10 @@ class ImeService : InputMethodService() {
                 currentInputConnection?.commitText(maybeTraditional(word), 1)
             },
             userFreqProvider = { userLex.snapshot() },
-            onWordSelected = { word -> userLex.record(word) }
+            onWordSelected = { word -> userLex.record(word) },
+            // 阶段二十三：选词上屏前记录 (词, 拼音)，供自造词扩充与自适应提权
+            memoryProvider = { if (memoryEnabled) inputMemory else null },
+            onWordLearned = { word, pinyin -> if (memoryEnabled) inputMemory.record(word, pinyin) }
         )
         // 阶段十八：语音输入回调桥（同进程，无强引用泄漏）
         VoiceBridge.deliver = { text -> deliverVoiceText(text) }
@@ -279,6 +290,11 @@ class ImeService : InputMethodService() {
                 clipboardProvider = { this@ImeService.clipboard.history() }
                 onClipboardItem = { text -> this@ImeService.onText(text) }
                 onClipboardClear = { this@ImeService.clipboard.clear() }
+                // 阶段二十三：横排目录 × 精准删除单条 + 输入记忆目录
+                onClipboardRemove = { index -> this@ImeService.clipboard.removeAt(index) }
+                memoryWordsProvider = { this@ImeService.inputMemory.recentWords(12) }
+                onMemoryItem = { text -> this@ImeService.onText(text) }
+                onMemoryRemove = { word -> this@ImeService.inputMemory.forget(word) }
                 // 阶段十三：退格键上滑清空整个输入框
                 onClearAllInput = { this@ImeService.onClearAllInput() }
             }
@@ -480,6 +496,8 @@ class ImeService : InputMethodService() {
     private fun onText(text: String) {
         if (chineseMode && session.state().buffer.isNotEmpty()) commitRawBuffer()
         currentInputConnection?.commitText(maybeTraditional(text), 1)
+        // 阶段二十三：剪贴板/表情/文本上屏也进入输入记忆（更新接龙与最近词）
+        if (memoryEnabled) inputMemory.record(text)
     }
 
     /**
@@ -655,6 +673,8 @@ class ImeService : InputMethodService() {
         val buf = session.state().buffer
         if (buf.isNotEmpty()) {
             currentInputConnection?.commitText(maybeTraditional(buf), 1)
+            // 阶段二十三：原样拼音上屏 = 用户自造串，记住它下次同拼音可直接选
+            if (memoryEnabled) inputMemory.record(buf, buf)
             applyComposingAndRender(session.reset())
         }
     }
@@ -720,6 +740,7 @@ class ImeService : InputMethodService() {
         session.reset()
         ic.setComposingText("", 1)
         ic.commitText(maybeTraditional(clean), 1)
+        if (memoryEnabled) inputMemory.record(clean)   // 阶段二十三：语音结果进入输入记忆
         applyComposingAndRender(session.state())
     }
 
@@ -790,6 +811,7 @@ class ImeService : InputMethodService() {
                             Toast.makeText(this, "剪贴板暂无内容", Toast.LENGTH_SHORT).show()
                         } else {
                             ic.commitText(maybeTraditional(text), 1)
+                            if (memoryEnabled) inputMemory.record(text)
                         }
                     }
                 }
@@ -883,6 +905,7 @@ class ImeService : InputMethodService() {
         if (!::session.isInitialized) return
         val pageSize = prefs.getInt(KEY_PAGE_SIZE, 5).coerceIn(1, 9)
         val fontSize = prefs.getFloat(KEY_FONT_SIZE, 14f).coerceIn(8f, 48f)
+        memoryEnabled = prefs.getBoolean(KEY_INPUT_MEMORY, true)   // 阶段二十三热更新
         session.pageSize = pageSize
         candidateBar?.applyConfig(pageSize, fontSize)
         candidateBar?.render(session.state())
