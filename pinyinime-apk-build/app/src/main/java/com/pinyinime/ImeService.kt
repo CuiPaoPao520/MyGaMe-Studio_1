@@ -184,6 +184,27 @@ class ImeService : InputMethodService() {
     private lateinit var clipboard: ClipboardBoard
     /** 阶段二十三：输入记忆（拼音习惯 / 上下文接龙 / 自造词扩充）。 */
     private lateinit var inputMemory: InputMemory
+    /**
+     * 阶段二十六 · 候选词闪烁修复（服务层）：上次渲染签名。
+     * 词库发布、分片就绪、去抖刷新都会走 applyComposingAndRender(session.refresh())，
+     * 若画面状态没变（buffer/候选/页码/高亮/模式全同）就整段跳过，
+     * 不再重复 setComposingText + render，杜绝「旧候选→空→新候选」的可见闪烁。
+     */
+    private var lastRenderSignature = ""
+    /** 阶段二十六：上次 setComposingText 的 buffer，同值不重绘 composing 区域。 */
+    private var lastComposingBuffer: String? = null
+
+    /** 阶段二十六：影响画面的状态签名（含展开态与中英模式）。 */
+    private fun renderSignature(state: SessionState): String = buildString {
+        append(chineseMode).append('|').append(state.buffer).append('|')
+        append(state.composing).append('|').append(state.page).append('|')
+        append(state.pageCount).append('|').append(state.highlight).append('|')
+        append(state.displayPinyin).append('|')
+        append(state.candidates.joinToString("\u0001")).append('|')
+        append(state.allCandidates.joinToString("\u0001")).append('|')
+        append(candidateBar?.isExpanded() == true)
+    }
+
     private var candidateBar: CandidateBar? = null
     private var keyboard: MinimalKeyboardView? = null
     /** 阶段五：候选栏 + 键盘的共用根容器，二者处于同一个 InputView 窗口。 */
@@ -254,6 +275,9 @@ class ImeService : InputMethodService() {
      */
     private fun ensureViews() {
         if (candidateBar == null) {
+            // 阶段二十六：新候选栏实例必须强制下一帧完整渲染，签名不能沿用旧实例
+            lastRenderSignature = ""
+            lastComposingBuffer = null
             candidateBar = CandidateBar(this).apply {
                 onCandidateClick = { index ->
                     // 阶段九：∨ 展开态用全量下标，正常态用页内下标
@@ -401,6 +425,7 @@ class ImeService : InputMethodService() {
         if (!restarting) {
             session.reset()
             currentInputConnection?.setComposingText("", 1)
+            lastComposingBuffer = null      // 阶段二十六：清 composing 后允许下次重设
         }
         ensureLexiconLoaded()                 // 约束 3：懒加载，非 onCreate
         keyboard?.setEnterLabel(editorActionLabel(editorInfo))
@@ -458,6 +483,7 @@ class ImeService : InputMethodService() {
     override fun onFinishInputView(finishingInput: Boolean) {
         // 收起键盘：清 composing 并退出编辑态，不留残留下划线拼音
         currentInputConnection?.setComposingText("", 1)
+        lastComposingBuffer = null          // 阶段二十六：收起键盘后允许下次重设
         session.deactivate()
         hideToolPanels()                 // 阶段二十一：收起键盘时面板一并收起
         super.onFinishInputView(finishingInput)
@@ -653,6 +679,7 @@ class ImeService : InputMethodService() {
 
     /** 中/英切换：切英文时把未上屏拼音原样提交、隐藏候选；切中文恢复编辑态。 */
     private fun setChineseMode(cn: Boolean) {
+        if (cn != chineseMode) lastComposingBuffer = null   // 阶段二十六
         chineseMode = cn
         // 阶段十八：中英切换即时同步顶部圆标高亮
         syncActiveTool("LETTERS")
@@ -952,7 +979,15 @@ class ImeService : InputMethodService() {
      * 因此输入框位置恒定，不会被反复 resize 遮挡。
      */
     private fun applyComposingAndRender(state: SessionState) {
-        if (chineseMode) currentInputConnection?.setComposingText(state.buffer, 1)
+        // 阶段二十六：同状态后台刷新直接跳过，候选栏零重绘（闪烁修复第一道闸）。
+        val sig = renderSignature(state)
+        if (sig == lastRenderSignature) return
+        lastRenderSignature = sig
+        // 同 buffer 的补刷新不重复 setComposingText，输入框 composing 区域也不抖。
+        if (chineseMode && lastComposingBuffer != state.buffer) {
+            currentInputConnection?.setComposingText(state.buffer, 1)
+            lastComposingBuffer = state.buffer
+        }
         candidateBar?.setChineseMode(chineseMode)
         candidateBar?.render(state)
         // 阶段十一：编辑态（buffer 非空）显示「选词」，非编辑态显示「空格」。
@@ -972,6 +1007,7 @@ class ImeService : InputMethodService() {
         session.pageSize = pageSize
         candidateBar?.applyConfig(pageSize, fontSize)
         candidateBar?.render(session.state())
+        lastRenderSignature = ""             // 阶段二十六：配置变化后下一帧完整走一遍
         // 阶段十四：设置页开关热更新（按键音默认关、振动跟随系统触觉开关）
         keyboard?.setFeedback(
             prefs.getBoolean(KEY_KEY_SOUND, false),
