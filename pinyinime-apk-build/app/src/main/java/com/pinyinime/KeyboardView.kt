@@ -40,6 +40,10 @@ import android.widget.TextView
  * 【阶段十一 · 精细打磨】字母键默认小写、Shift 激活才大写；第三行左键统一为
  * 标准 ⇧/⇪ Shift（单击切大小写、双击锁大写、激活高亮），「词」入口收敛到候选栏 ∨；
  * 动作键文案随 EditorInfo 动态变化；无语音实现故隐藏空格上的麦克风图标。
+ * 【阶段十二 · 剪贴板】Page 增加 CLIPBOARD：3 行 × 3 键（8 条历史 + 清空）
+ * + 同一功能行，📋 独立入口；点击条目经 onClipboardItem 上屏，
+ * 历史由 ImeService 的 ClipboardBoard 经 clipboardProvider 提供。
+ * 4 行高度与总权重 10 恒定，输入框不跳动。
  *
  * 【阶段八 · 交互补全】空格键动态文案（中文编辑态有候选显示「选词」）、
  * 回车/发送长按直接换行（对齐微信长按发送换行）；两者都只改文字/加回调，
@@ -71,6 +75,12 @@ class MinimalKeyboardView @JvmOverloads constructor(
     var onSwitchKeyboard: (() -> Unit)? = null
     /** 阶段八：长按回车/发送 → 直接换行（对齐微信长按发送换行）。 */
     var onEnterLongPress: (() -> Unit)? = null
+    /** 阶段十二：剪贴板页点击某条历史文本 → 交给 ImeService 上屏。 */
+    var onClipboardItem: ((String) -> Unit)? = null
+    /** 阶段十二：剪贴板页「清空」按钮 → 清空历史并刷新页。 */
+    var onClipboardClear: (() -> Unit)? = null
+    /** 阶段十二：剪贴板历史快照（由 ImeService 的 ClipboardBoard 提供）。 */
+    var clipboardProvider: (() -> List<String>)? = null
 
     companion object {
         private const val ROW1 = "qwertyuiop"
@@ -113,7 +123,8 @@ class MinimalKeyboardView @JvmOverloads constructor(
         private const val COLOR_ACCENT_TEXT = "#FFFFFF"
     }
 
-    private enum class Page { LETTERS, SYMBOLS, MORE }
+    /** 阶段十二：CLIPBOARD 为剪贴板历史页，仍是同一套 4 行结构，窗口高度不变。 */
+    private enum class Page { LETTERS, SYMBOLS, MORE, CLIPBOARD }
     private enum class Face { LETTER, FUNCTION, ACCENT }
 
     private var chineseMode = true
@@ -199,6 +210,7 @@ class MinimalKeyboardView @JvmOverloads constructor(
             Page.LETTERS -> buildLetterRows()
             Page.SYMBOLS -> buildSymbolRows()
             Page.MORE -> buildMoreRows()
+            Page.CLIPBOARD -> buildClipboardRows()
         }
         refreshShift()
         refreshMode()
@@ -332,25 +344,80 @@ class MinimalKeyboardView @JvmOverloads constructor(
     }
 
     /**
+     * 阶段十二 · 剪贴板历史页：3 行 × 3 键 = 8 条最近复制 + 1 个「清空」，
+     * 第 4 行仍是统一功能行。行数/总权重与其余三页完全一致，
+     * 因此切页**不改变 IME 窗口高度**，输入框不会被二次 resize 遮挡。
+     * 键面为截断显示（8 字 + …），点击回调传完整文本，上屏语义由 ImeService.onText 处理。
+     */
+    private fun buildClipboardRows() {
+        val items = clipboardProvider?.invoke() ?: emptyList()
+        var idx = 0
+        for (r in 0 until 3) {
+            addRow { row ->
+                for (c in 0 until 3) {
+                    if (r == 2 && c == 2) {
+                        val clear = makeKey("清空", 10f / 3f, Face.FUNCTION, 16f)
+                        clear.contentDescription = "清空剪贴板历史"
+                        clear.setOnClickListener {
+                            onClipboardClear?.invoke()
+                            refreshClipboard()
+                        }
+                        row.addView(clear)
+                    } else {
+                        val text = items.getOrNull(idx)
+                        idx++
+                        val label = if (text == null) "—"
+                            else if (text.length > 8) text.substring(0, 8) + "…" else text
+                        val key = makeKey(label, 10f / 3f, Face.LETTER, 14f)
+                        if (text != null) {
+                            key.contentDescription = "剪贴板：$text"
+                            key.setOnClickListener { onClipboardItem?.invoke(text) }
+                        } else {
+                            key.isEnabled = false
+                            key.alpha = 0.45f
+                        }
+                        row.addView(key)
+                    }
+                }
+            }
+        }
+        buildFunctionRow(pageSwitchLabel = "ABC", pageSwitch = { page = Page.LETTERS })
+    }
+
+    /**
+     * 阶段十二：外部（剪贴板监听 / 清空）调用；仅当前处于剪贴板页时重建行，
+     * 其它页不做任何 UI 操作，避免输入过程中键盘闪烁。
+     */
+    fun refreshClipboard() {
+        if (page == Page.CLIPBOARD) buildRows()
+    }
+
+    /**
      * 阶段九 · 截图复刻功能行（三页共用、总权重仍为 10、窗口高度不变）：
-     * 123 / 😀 表情 / ，逗号 / 空格（阶段十一：无语音实现，隐藏麦克风图标，
+     * 123 / 😀 表情 / 📋 剪贴板 / ，逗号 / 空格（阶段十一：无语音实现，隐藏麦克风图标，
      * 仅保留动态「选词/空格」文案 + 长按切输入法）/ 中英 / 动作键（动态文案，长按换行）。
+     * 阶段十二：新增 📋 独立入口，权重重算后各行总权重仍为 10.0。
      */
     private fun buildFunctionRow(pageSwitchLabel: String, pageSwitch: () -> Unit) {
         addRow { row ->
-            val sym = makeKey(pageSwitchLabel, 1.4f, Face.FUNCTION, 16f)
+            val sym = makeKey(pageSwitchLabel, 1.3f, Face.FUNCTION, 16f)
             sym.setOnClickListener { pageSwitch(); buildRows() }
             row.addView(sym)
 
-            val emoji = makeKey("😀", 1.2f, Face.FUNCTION, 18f)
+            val emoji = makeKey("😀", 1.1f, Face.FUNCTION, 18f)
             emoji.setOnClickListener { showLongPopup(emoji, EMOJIS) }  // 复用字符选择弹窗
             row.addView(emoji)
 
-            val comma = makeKey("，", 1f, Face.FUNCTION, 18f)
+            val clipboard = makeKey("📋", 1.1f, Face.FUNCTION, 17f)
+            clipboard.contentDescription = "剪贴板，查看最近复制的文本"
+            clipboard.setOnClickListener { page = Page.CLIPBOARD; buildRows() }
+            row.addView(clipboard)
+
+            val comma = makeKey("，", 0.9f, Face.FUNCTION, 18f)
             comma.setOnClickListener { onText?.invoke("，") }
             row.addView(comma)
 
-            val space = makeKey(spaceLabel, 4.2f, Face.LETTER, 17f)
+            val space = makeKey(spaceLabel, 3.5f, Face.LETTER, 17f)
             space.setOnClickListener { onSpace?.invoke() }
             space.isLongClickable = true
             space.setOnLongClickListener { onSwitchKeyboard?.invoke(); true }
@@ -359,7 +426,7 @@ class MinimalKeyboardView @JvmOverloads constructor(
             // 空格键自身就是完整可点区域，不再叠加任何容器层。
             row.addView(space)
 
-            row.addView(modeKey(1.1f))
+            row.addView(modeKey(1.0f))
 
             val enter = makeKey(enterLabel, 1.1f, Face.FUNCTION, 17f)
             enter.setOnClickListener { onEnter?.invoke() }

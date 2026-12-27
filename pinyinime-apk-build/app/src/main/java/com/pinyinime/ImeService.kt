@@ -84,6 +84,11 @@ import android.widget.Toast
  * 空格编辑态「选词」/非编辑态「空格」、隐藏无实现的麦克风图标；
  * 候选栏右侧按钮收敛为 X / < 1/5 > / ∨(∧) / 收起，均带语义说明。
  *
+ * 【阶段十二 · v1.0.6 剪贴板 + 词库拓展】词库 120773 → 160773 条；
+ * 新增 ClipboardBoard（前台监听系统剪贴板、内存历史 12 条、去重/截断/清空），
+ * 键盘新增 CLIPBOARD 页与 📋 入口，点击历史条目走 onText 上屏
+ * （中文态会先提交未上屏拼音）。4 行高度与 IME 窗口高度均不变。
+ *
  * 配置（候选数、字号）走 SharedPreferences，由 SettingsActivity 写入。
  * 【沙盒不可验证，需本地 Android Studio 验证】
  */
@@ -105,6 +110,8 @@ class ImeService : InputMethodService() {
     private lateinit var prefs: SharedPreferences
     /** 阶段八：用户词频（越用越准），SharedPreferences 异步落盘。 */
     private lateinit var userLex: UserLexicon
+    /** 阶段十二：剪贴板历史（内存态），IME 前台期间监听系统剪贴板。 */
+    private lateinit var clipboard: ClipboardBoard
     private var candidateBar: CandidateBar? = null
     private var keyboard: MinimalKeyboardView? = null
     /** 阶段五：候选栏 + 键盘的共用根容器，二者处于同一个 InputView 窗口。 */
@@ -119,6 +126,8 @@ class ImeService : InputMethodService() {
         super.onCreate()
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         userLex = UserLexicon(this)
+        clipboard = ClipboardBoard(this)
+        clipboard.start { mainHandler.post { keyboard?.refreshClipboard() } }
         chineseMode = prefs.getBoolean(KEY_CHINESE_MODE, true)  // 阶段八：记住上次中/英
         session = ImeSession(
             lexiconProvider = { if (lexiconLoaded) loadedLexicon else null },
@@ -175,6 +184,10 @@ class ImeService : InputMethodService() {
                 onModeChanged = { cn -> this@ImeService.setChineseMode(cn) }
                 onSwitchKeyboard = { this@ImeService.onSwitchKeyboard() }
                 onEnterLongPress = { this@ImeService.onEnterLongPress() }
+                // 阶段十二：剪贴板页数据/点击上屏/清空
+                clipboardProvider = { this@ImeService.clipboard.history() }
+                onClipboardItem = { text -> this@ImeService.onText(text) }
+                onClipboardClear = { this@ImeService.clipboard.clear() }
             }
         }
         if (inputRoot == null) {
@@ -222,6 +235,10 @@ class ImeService : InputMethodService() {
         super.onStartInputView(info, restarting)
         editorInfo = info ?: editorInfo
         applyConfig()
+        // 阶段十二：键盘已可见（IME 前台），此时读剪贴板合规，
+        // 把用户刚在别处复制的文本并入历史；若正停留在剪贴板页即时刷新。
+        clipboard.capture()
+        keyboard?.refreshClipboard()
         // 阶段十 · 质量修复：切换到新输入框时清掉上一输入框残留的拼音缓存与
         // composing 文本，避免「在 A 框打到一半、点 B 框后拼音串台」。
         // restarting=true（同一输入框配置变化）时保留正在输入的内容。
@@ -256,6 +273,12 @@ class ImeService : InputMethodService() {
             }
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    /** 阶段十二：服务销毁时注销剪贴板监听，避免泄漏。 */
+    override fun onDestroy() {
+        if (::clipboard.isInitialized) clipboard.stop()
+        super.onDestroy()
     }
 
     override fun onWindowShown() {
