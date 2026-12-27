@@ -255,7 +255,9 @@ class MinimalKeyboardView @JvmOverloads constructor(
      * 只改文字不改布局，切页重建行时由 spaceLabel 自动恢复。
      */
     fun setSpaceLabel(label: String) {
-        spaceLabel = if (label.isEmpty()) "空格" else label
+        val next = if (label.isEmpty()) "空格" else label
+        if (spaceLabel == next) return           // 阶段二十七：同文案不重复 setText
+        spaceLabel = next
         if (!voiceActive) spaceKey?.text = spaceLabel   // 聆听态文案优先
     }
 
