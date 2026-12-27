@@ -62,6 +62,16 @@ import android.widget.TextView
  *
  * 只渲染 SessionState 快照，不算候选；点击回调交给 ImeSession 处理。
  * 字号/候选数仍由 SharedPreferences 经 applyConfig 热更新。
+ *
+ * 【阶段二十六 · 候选词闪烁修复（视图层）】旧版每次 render 都无条件
+ * 给 20 个候选 TextView 新建 StateListDrawable 并 setTextColor/setTypeface/
+ * setVisibility，后台一次 refresh 就让整行候选全部失效重绘；applyConfig 更是
+ * 每次调用都 removeAllViews 重建按钮（onCreate/onCreateCandidatesView/
+ * onStartInputView 都会调到），键盘弹出时整体闪一下。现在三处收敛：
+ *  1. render 用「渲染签名」幂等，状态未变直接返回；
+ *  2. 文本/可见性/高亮 drawable 只在**真正变化**时才设（lastHot 按索引记忆）；
+ *  3. applyConfig 仅在 pageSize/fontSize 真变化时重建，避免无谓销毁重建。
+ * 按压反馈不丢：StateListDrawable 不再被每帧替换成 default 态。
  */
 class CandidateBar @JvmOverloads constructor(
     context: Context,
@@ -120,6 +130,27 @@ class CandidateBar @JvmOverloads constructor(
     private var chineseMode = true
     /** 展开态：渲染全量候选而非当前页；只换内容不换高度。 */
     private var expanded = false
+    /** 阶段二十六：上次渲染签名（含 expanded/mode），相同状态跳过整次重绘。 */
+    private var lastBarSignature = ""
+    /** 阶段二十六：每个候选按钮上次的高亮态；只在翻转时才换背景/字色/字重。 */
+    private val lastHot = HashMap<Int, Boolean>()
+
+    /** 阶段二十六：可见性守卫，避免同值 setVisibility 触发无谓刷新。 */
+    private fun setVis(v: View, show: Boolean) {
+        val target = if (show) VISIBLE else GONE
+        if (v.visibility != target) v.visibility = target
+    }
+
+    /** 阶段二十六：渲染签名。任何影响画面的状态都进签名，含展开态与中英模式。 */
+    private fun signature(state: SessionState): String = buildString {
+        append(expanded).append('|').append(chineseMode).append('|')
+        append(pageSize).append('|').append(fontSize).append('|')
+        append(state.buffer).append('|').append(state.displayPinyin).append('|')
+        append(state.page).append('|').append(state.pageCount).append('|')
+        append(state.highlight).append('|')
+        append(state.candidates.joinToString("\u0001")).append('|')
+        append(state.allCandidates.joinToString("\u0001"))
+    }
 
     companion object {
         /** 截图复刻：首项微信绿粗体 + 浅绿圆角底，而非蓝底白字。 */
@@ -367,11 +398,17 @@ class CandidateBar @JvmOverloads constructor(
 
     /** 设置界面保存后热更新候选数与字号（重建编号控件）。 */
     fun applyConfig(pageSize: Int, fontSize: Float) {
-        this.pageSize = pageSize.coerceIn(1, 9)
-        this.fontSize = fontSize.coerceIn(8f, 48f)
+        val ps = pageSize.coerceIn(1, 9)
+        val fs = fontSize.coerceIn(8f, 48f)
+        // 阶段二十六：配置未变直接返回，绝不 removeAllViews 重建（键盘弹出整体闪一下）
+        if (ps == this.pageSize && fs == this.fontSize) return
+        this.pageSize = ps
+        this.fontSize = fs
         candidateRow.removeAllViews()
         candidateLabels.clear()
         dividers.clear()
+        lastHot.clear()
+        lastBarSignature = ""                 // 重建后强制下次 render 全量刷新
         buildCandidateViews(maxOf(this.pageSize, 20))  // 展开态可横滑查看 20 个候选
         pageLabel.textSize = (this.fontSize - 5f).coerceAtLeast(10f)
     }
@@ -406,7 +443,9 @@ class CandidateBar @JvmOverloads constructor(
 
     /** 中/英模式切换：只影响空态提示文案，不改高度/可见性。 */
     fun setChineseMode(cn: Boolean) {
+        if (cn == chineseMode) return        // 阶段二十六：同模式不做任何事
         chineseMode = cn
+        lastBarSignature = ""                // 模式文案变化，强制重渲染
         val current = pinyinLabel.text.toString()
         if (current.isEmpty() || current == "拼音" || current == "英文") {
             pinyinLabel.text = if (cn) "拼音" else "英文"
@@ -428,44 +467,59 @@ class CandidateBar @JvmOverloads constructor(
      * 高度与 visibility 恒定：无输入时拼音行显示「拼音 / 英文」提示，候选位留空。
      */
     fun render(state: SessionState) {
+        // 阶段二十六：幂等。后台分片回调/去抖刷新带来的「同状态」render 直接跳过，
+        // 不再让整行候选每帧失效重绘（候选词闪烁的视图层根因）。
+        val sig = signature(state)
+        if (sig == lastBarSignature) return
+        lastBarSignature = sig
         // 阶段十五：顶部复合层只切 visibility，44dp 高度恒定，IME 窗口不 resize。
         val editing = state.buffer.isNotEmpty()
-        pinyinRow.visibility = if (editing) VISIBLE else GONE
-        toolRow.visibility = if (editing) GONE else VISIBLE
-        pinyinLabel.text = when {
+        setVis(pinyinRow, editing)
+        setVis(toolRow, !editing)
+        val py = when {
             state.buffer.isEmpty() -> if (chineseMode) "拼音" else "英文"
             state.displayPinyin.isNotEmpty() -> state.displayPinyin
             else -> state.buffer
         }
+        if (pinyinLabel.text?.toString() != py) pinyinLabel.text = py
         val words = if (expanded) state.allCandidates else state.candidates
         // 阶段十六：空闲态（无 buffer）显示标点快捷条，有拼音时显示候选横滑区；
         // 同容器切 visibility，36dp 高度恒定。
-        scrollerLayer.visibility = if (editing) VISIBLE else GONE
-        quickRow.visibility = if (editing) GONE else VISIBLE
+        setVis(scrollerLayer, editing)
+        setVis(quickRow, !editing)
         val base = if (expanded) 0 else state.page * pageSize
         for (i in candidateLabels.indices) {
             val v = candidateLabels[i]
             val divider = dividers.getOrNull(i)
             if (i < words.size) {
                 val no = base + i + 1
-                v.text = if (expanded) words[i] else "$no.${words[i]}"
+                val newText = if (expanded) words[i] else "$no.${words[i]}"
+                if (v.text?.toString() != newText) v.text = newText
                 val hot = i == 0 || (!expanded && i == state.highlight)
-                v.background = pressedBackground(hot)
-                v.setTextColor(Color.parseColor(if (hot) COLOR_FIRST else COLOR_TEXT))
-                v.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL),
-                    if (hot) Typeface.BOLD else Typeface.NORMAL)
-                v.visibility = VISIBLE
-                divider?.visibility = if (i < words.size - 1) VISIBLE else GONE
+                // 阶段二十六：只在高亮态翻转时替换 drawable/字色/字重；
+                // StateListDrawable 不再每帧被换成 default 态，按压反馈不闪断。
+                if (lastHot[i] != hot) {
+                    v.background = pressedBackground(hot)
+                    v.setTextColor(Color.parseColor(if (hot) COLOR_FIRST else COLOR_TEXT))
+                    v.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL),
+                        if (hot) Typeface.BOLD else Typeface.NORMAL)
+                    lastHot[i] = hot
+                }
+                setVis(v, true)
+                divider?.let { setVis(it, i < words.size - 1) }
             } else {
-                v.text = ""
-                v.visibility = GONE
-                divider?.visibility = GONE
+                if (v.text?.isNotEmpty() == true) v.text = ""
+                setVis(v, false)
+                divider?.let { setVis(it, false) }
             }
         }
         // 显示层 +1，state.page 是 0-based
-        pageLabel.text = if (state.pageCount > 0 && !expanded) "${state.page + 1}/${state.pageCount}" else ""
+        val pl = if (state.pageCount > 0 && !expanded) "${state.page + 1}/${state.pageCount}" else ""
+        if (pageLabel.text?.toString() != pl) pageLabel.text = pl
         val paged = state.pageCount > 1
-        prevButton.isEnabled = paged
-        nextButton.isEnabled = paged
+        if (prevButton.isEnabled != paged) {
+            prevButton.isEnabled = paged
+            nextButton.isEnabled = paged
+        }
     }
 }
