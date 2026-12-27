@@ -18,6 +18,11 @@ package com.pinyinime
  * 【阶段八 · 用户词频】userFreqProvider / onWordSelected 两个可选注入：
  * 选词后记录词频，下次相同拼音的候选做稳定提权（越用越准）。
  * 空注入时与阶段七完全一致；不触碰切分器、词库文件与 ③ 合并规则。
+ *
+ * 【阶段二十三 · 输入记忆】memoryProvider / onWordLearned 两个可选注入：
+ * 选词上屏前把 (词, 当前拼音) 交给 InputMemory 学习；查表末尾由
+ * InputMemory.adapt 做「自造词追加 + 拼音习惯/上下文接龙稳定提权」。
+ * 都在会话层、③ 合并规则之后；注入为空时与阶段二十二逐字节同行为。
  */
 
 /** 只读快照：候选栏唯一渲染依据（候选列表, 当前页, 高亮索引）。 */
@@ -41,7 +46,11 @@ class ImeSession(
     /** 阶段八：用户词频快照（越用越准），空 Map 时行为与阶段七完全一致。 */
     private val userFreqProvider: () -> Map<String, Int> = { emptyMap() },
     /** 阶段八：选词上屏后回调，供 UserLexicon 累加词频。 */
-    private val onWordSelected: (String) -> Unit = {}
+    private val onWordSelected: (String) -> Unit = {},
+    /** 阶段二十三：输入记忆对象（可空），设置页关闭时为 null。 */
+    private val memoryProvider: (() -> InputMemory?)? = null,
+    /** 阶段二十三：选词上屏回调 (词, 上屏前拼音)，供 InputMemory 学习。 */
+    private val onWordLearned: (String, String) -> Unit = { _, _ -> }
 ) {
     /** 候选数，由设置界面热更新。 */
     var pageSize: Int = 5
@@ -185,7 +194,11 @@ class ImeSession(
                     if (seen.add(e.word)) merged.add(e)
                 }
             }
-            cands = boostByUserFreq(merged, userFreqProvider())
+            // 阶段二十三：先按阶段八用户词频稳定提权，再由输入记忆做
+            // 「自造词追加 + 拼音习惯/上下文接龙」自适应（不改 ③ 合并规则）。
+            val boosted = boostByUserFreq(merged, userFreqProvider())
+            val memory = memoryProvider?.invoke()
+            cands = if (memory == null) boosted else memory.adapt(buffer, boosted)
         }
         page = 0
         highlight = 0
@@ -252,6 +265,7 @@ class ImeSession(
                 val chosen = cands[pos].word
                 onCommit(chosen)
                 onWordSelected(chosen)      // 阶段八：累加用户词频，下次同拼音提前
+                onWordLearned(chosen, buffer) // 阶段二十三：输入记忆（reset 前取拼音）
                 reset()
             }
         }
@@ -267,6 +281,7 @@ class ImeSession(
             val chosen = cands[pos].word
             onCommit(chosen)
             onWordSelected(chosen)
+            onWordLearned(chosen, buffer)  // 阶段二十三：展开态选词同样进入输入记忆
             reset()
         }
         return state()
