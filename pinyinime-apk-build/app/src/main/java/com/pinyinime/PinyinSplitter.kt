@@ -12,6 +12,10 @@ package com.pinyinime
  * split + 前缀匹配为微秒级，故在 ImeService.onKey 的 UI 线程同步执行；
  * 不留模糊地带：将来词库扩展到 10 万级时，必须把 split()/lookup() 移到
  * 后台线程（ThreadPool 或 Coroutine），UI 线程只做 render，本类本身线程安全。
+ *
+ * 【阶段二十四 · 切分缓存】split 结果只由 letters 决定、返回列表只读，
+ * 用容量 64 的访问序 LRU 缓存：连续按键/退格/翻页/去抖刷新重复切同一串时
+ * 直接命中，DFS、方案排序与去重全部跳过。synchronized 保证线程安全。
  */
 object PinyinSplitter {
 
@@ -94,8 +98,17 @@ object PinyinSplitter {
     }
 
     /** 返回按方案优先序排列的切分列表；非法/空输入返回空表。 */
+    /** 阶段二十四：切分方案缓存（访问序 LRU，容量 64）。 */
+    private val planCache = object : LinkedHashMap<String, List<SplitPlan>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<SplitPlan>>?): Boolean =
+            size > 64
+    }
+
     fun split(letters: String): List<SplitPlan> {
         if (!isLegalLetters(letters)) return emptyList()
+        synchronized(planCache) {
+            planCache[letters]?.let { return it }
+        }
         val plans = mutableListOf<SplitPlan>()
         // 1) 全拼方案：DFS 逐段切合法音节，允许末段为未完成前缀
         dfs(letters, 0, emptyList(), plans)
@@ -114,6 +127,9 @@ object PinyinSplitter {
         val unique = mutableListOf<SplitPlan>()
         for (p in sorted) {
             if (seen.add(p)) unique.add(p)
+        }
+        synchronized(planCache) {
+            planCache[letters] = unique
         }
         return unique
     }
