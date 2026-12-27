@@ -3,6 +3,7 @@ package com.pinyinime
 import android.content.Context
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.util.PriorityQueue
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.collections.ArrayList
 import kotlin.collections.HashMap
@@ -40,8 +41,19 @@ import kotlin.collections.LinkedHashMap
  *
  * 【约束 3】由 ImeService 在首次 onStartInputView 用后台线程调用 load()，
  * 加载完成前走降级（无候选但不崩溃）。
- * 【约束 4】UI 线程的单次按键成本收敛为「只读快照 + 单片前缀二分 + 命中排序」，
+ * 【约束 4】UI 线程的单次按键成本收敛为「只读快照 + 单片前缀二分 + 有界 topK」，
  * 分片解析完全移出 UI 线程；MAX_HITS_PER_PLAN=240 仍给同步查表设上界。
+ *
+ * 【阶段二十四 · 百万词库响应速度再提升】
+ *  1. 分片解析去掉**每行构造 Regex**：旧版 `line.split(Regex("\s+"))` 在
+ *     5 万行/片的循环里新建 5 万个 Regex 对象，是冷门首字母候选等待的主因；
+ *     改为手动三列切分（零正则、零中间 List），单片解析显著提速。
+ *  2. buildShardIndex 内联一次算简拼键（StringBuilder），不再每词条走
+ *     Entry.initials getter 的 split + joinToString 分配。
+ *  3. matchPlan 由「收集全部命中 → 全量排序 → take(240)」改为**有界 top-K**
+ *     （容量 240 的反向优先队列），宽前缀如单字母 "a" 命中数万条时从
+ *     O(n log n) 降到 O(n log 240)，结果与旧版按 (-freq, word) 排序取前 240
+ *     **逐项一致**（语义不变，质量不回退）。
  */
 
 /** 词条：与桌面 core.lexicon.Entry 一一对应。 */
@@ -110,7 +122,9 @@ class Lexicon private constructor(
         val ii = HashMap<String, MutableList<Entry>>()
         for (e in entries) {
             pi.getOrPut(e.pinyin) { ArrayList() }.add(e)
-            ii.getOrPut(e.initials) { ArrayList() }.add(e)
+            // 阶段二十四：内联一次算简拼（ni/hao → n/h），避免 getter 的
+            // split + joinToString 在 5 万词条上各分配一次
+            ii.getOrPut(initialsKey(e.pinyin)) { ArrayList() }.add(e)
         }
         return ShardIndex(entries, pi, ii, pi.keys.sorted(), ii.keys.sorted())
     }
@@ -150,13 +164,22 @@ class Lexicon private constructor(
                     val raw = r.readLine() ?: break
                     val line = raw.trim()
                     if (line.isEmpty() || line.startsWith("#")) continue
-                    val parts = line.split(Regex("\\s+"))
-                    if (parts.size != 3) continue
-                    val freq = parts[2].toIntOrNull() ?: continue
+                    // 阶段二十四：手动三列切分，零正则、零中间 List（旧版每行
+                    // 新建 Regex 对象，5 万行/片是分片加载的主要耗时）
+                    val p1 = firstWs(line)
+                    if (p1 < 0) continue
+                    val py = line.substring(0, p1)
+                    val rest = line.substring(p1).trimStart()
+                    val p2 = firstWs(rest)
+                    if (p2 < 0) continue
+                    val word = rest.substring(0, p2)
+                    val freqText = rest.substring(p2).trim()
+                    if (freqText.indexOfFirst { it.isWhitespace() } >= 0) continue
+                    val freq = freqText.toIntOrNull() ?: continue
                     // 阶段十：单行损坏不应拖垮整个词库，跳过非法行继续加载
-                    if (freq < 0 || parts[0].isEmpty() || parts[1].isEmpty()) continue
-                    if (parts[0].split("/").any { it.isEmpty() }) continue
-                    parsed.add(Entry(parts[0], parts[1], freq))
+                    if (freq < 0 || py.isEmpty() || word.isEmpty()) continue
+                    if (py.startsWith("/") || py.endsWith("/") || py.contains("//")) continue
+                    parsed.add(Entry(py, word, freq))
                 }
             }
         } catch (e: Exception) {
@@ -243,6 +266,35 @@ class Lexicon private constructor(
         private val PINNED = setOf("n", "s", "z", "c")
         private const val SHARD_MANIFEST = "lexicon/manifest.txt"
         private const val SHARD_DIR = "lexicon"
+        /** 旧版「全量排序取前 240」的比较器：freq 降序、word 字典序稳定。 */
+        private val BEST_FIRST = compareBy<Entry>({ -it.freq }, { it.word })
+        /** 堆顶放「最差」：freq 小的优先；freq 相同则 word 字典序大的优先。 */
+        private val WORST_FIRST = compareBy<Entry> { e -> e.freq }
+            .thenByDescending { e -> e.word }
+        private val BETTER: (Entry, Entry) -> Boolean = { a, b -> BEST_FIRST.compare(a, b) < 0 }
+
+        /** 第一个空白字符下标；无空白返回 -1（阶段二十四：零正则三列切分）。 */
+        private fun firstWs(s: String): Int {
+            for (i in s.indices) if (s[i].isWhitespace()) return i
+            return -1
+        }
+
+        /** ni/hao → n/h；与 Entry.initials 语义一致，但一次 StringBuilder 完成。 */
+        private fun initialsKey(pinyin: String): String {
+            val sb = StringBuilder(pinyin.length)
+            var start = 0
+            while (start < pinyin.length) {
+                val slash = pinyin.indexOf('/', start)
+                val end = if (slash < 0) pinyin.length else slash
+                if (end > start) {
+                    if (sb.isNotEmpty()) sb.append('/')
+                    sb.append(pinyin[start])
+                }
+                if (slash < 0) break
+                start = slash + 1
+            }
+            return sb.toString()
+        }
 
         /**
          * 从 assets 读词库。优先分片清单（百万级，只解析 manifest 不读词条）；
@@ -333,7 +385,11 @@ class Lexicon private constructor(
         val shard = readyShard(prefix) ?: return emptyList()   // 降级 + 后台补加载
         val index = if (plan.indexKind == "pinyin") shard.pinyinIndex else shard.initialsIndex
         val keys = if (plan.indexKind == "pinyin") shard.pinyinKeys else shard.initialsKeys
-        val hits = ArrayList<Entry>()
+        // 阶段二十四：有界 top-K（容量 240）。堆顶 = 当前入选里「最差」的一条
+        // （freq 最小；freq 相同则 word 字典序最大），来一条更好的就替换堆顶。
+        // 结果再按 (-freq, word) 排序，与旧版「全量收集→排序→take(240)」逐项一致，
+        // 但宽前缀命中数万条时复杂度由 O(n log n) 降为 O(n log 240)。
+        val heap = PriorityQueue<Entry>(MAX_HITS_PER_PLAN + 1, WORST_FIRST)
         var k = lowerBound(keys, prefix)
         while (k < keys.size) {
             val key = keys[k]
@@ -344,14 +400,17 @@ class Lexicon private constructor(
                 k++
                 continue
             }
-            index[key]?.let { hits.addAll(it) }
+            index[key]?.let { list ->
+                for (e in list) {
+                    if (heap.size < MAX_HITS_PER_PLAN) heap.add(e)
+                    else if (BETTER(e, heap.peek()!!)) { heap.poll(); heap.add(e) }
+                }
+            }
             k++
         }
-        // 【阶段十 · 质量修复】收集全部命中、按词频降序取 topN，
-        // 旧实现按字典序截断会漏掉字典序靠后的高频词。阶段二十二下只扫单片
-        // 局部键表，规模受控，同步查表仍然安全，且成本不随总词库增长。
+        val hits = ArrayList<Entry>(heap)
         hits.sortWith(compareBy<Entry>({ -it.freq }, { it.word }))
-        return if (hits.size > MAX_HITS_PER_PLAN) hits.take(MAX_HITS_PER_PLAN) else hits
+        return hits
     }
 
     /** 等价 bisect_left：第一个 >= target 的下标。 */
