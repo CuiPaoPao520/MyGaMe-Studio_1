@@ -144,8 +144,9 @@ class ImeService : InputMethodService() {
         private const val CLEAR_MAX_ROUNDS = 16
         /** 阶段二十：词库加载后台线程里预热的常用首字母分片（配合 Lexicon 的 pinned）。 */
         private val PREFETCH_LETTERS = listOf("n", "s", "z", "c", "y", "j")
-        /** 阶段二十：分片加载完成后的候选刷新去抖（合并连续多次 onShardLoaded）。 */
-        private const val SHARD_REFRESH_DEBOUNCE_MS = 40L
+        /** 阶段二十四：分片加载完成后的候选刷新去抖降到 16ms（约一帧），
+         *  连续多次 onShardLoaded 仍合并，但候选补齐不再多等 24ms。 */
+        private const val SHARD_REFRESH_DEBOUNCE_MS = 16L
     }
 
     @Volatile private var loadedLexicon: Lexicon? = null
@@ -156,13 +157,18 @@ class ImeService : InputMethodService() {
     private val shardExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "pinyinime-shard-loader").apply { isDaemon = true }
     }
-    /** 阶段二十二：按键触发的分片加载独立通道，保证不被预热队列排队拖慢候选。 */
-    private val priorityShardExecutor = Executors.newSingleThreadExecutor { r ->
+    /** 阶段二十四：按键触发的分片加载通道扩为 2 线程，连续切换冷门首字母
+     *  （如 q→x→r）并行解析，不再排队等前一个分片；snapshot 替换有 buildLock 保护。 */
+    private val priorityShardExecutor = Executors.newFixedThreadPool(2) { r ->
         Thread(r, "pinyinime-shard-priority").apply { isDaemon = true }
     }
     /** 阶段二十：分片就绪后去抖刷新候选，避免连续加载触发多次全量重算。 */
     private val shardRefresh = Runnable {
-        if (lexiconLoaded) applyComposingAndRender(session.refresh())
+        if (lexiconLoaded) {
+            // 阶段二十四：分片状态变化 → 候选缓存失效后再补一次（绝不复用降级空结果）
+            session.invalidateCandidateCache()
+            applyComposingAndRender(session.refresh())
+        }
     }
 
     private lateinit var prefs: SharedPreferences
@@ -210,10 +216,16 @@ class ImeService : InputMethodService() {
                 currentInputConnection?.commitText(maybeTraditional(word), 1)
             },
             userFreqProvider = { userLex.snapshot() },
-            onWordSelected = { word -> userLex.record(word) },
+            onWordSelected = { word ->
+                userLex.record(word)
+                session.invalidateCandidateCache()   // 阶段二十四：提权变化 → 缓存失效
+            },
             // 阶段二十三：选词上屏前记录 (词, 拼音)，供自造词扩充与自适应提权
             memoryProvider = { if (memoryEnabled) inputMemory else null },
-            onWordLearned = { word, pinyin -> if (memoryEnabled) inputMemory.record(word, pinyin) }
+            onWordLearned = { word, pinyin ->
+                if (memoryEnabled) inputMemory.record(word, pinyin)
+                session.invalidateCandidateCache()   // 阶段二十四：自适应分变化 → 缓存失效
+            }
         )
         // 阶段十八：语音输入回调桥（同进程，无强引用泄漏）
         VoiceBridge.deliver = { text -> deliverVoiceText(text) }
@@ -294,7 +306,10 @@ class ImeService : InputMethodService() {
                 onClipboardRemove = { index -> this@ImeService.clipboard.removeAt(index) }
                 memoryWordsProvider = { this@ImeService.inputMemory.recentWords(12) }
                 onMemoryItem = { text -> this@ImeService.onText(text) }
-                onMemoryRemove = { word -> this@ImeService.inputMemory.forget(word) }
+                onMemoryRemove = { word ->
+                    this@ImeService.inputMemory.forget(word)
+                    this@ImeService.session.invalidateCandidateCache()
+                }
                 // 阶段十三：退格键上滑清空整个输入框
                 onClearAllInput = { this@ImeService.onClearAllInput() }
             }
@@ -466,7 +481,7 @@ class ImeService : InputMethodService() {
             if (lex != null) {
                 lex.attachLoader(
                     executor = { name -> shardExecutor.execute { lex.loadShardSync(name) } },
-                    onLoaded = { mainHandler.post { scheduleShardRefresh() } },
+                    onLoaded = { mainHandler.post { onShardLoadedRefresh() } },
                     prefetch = PREFETCH_LETTERS,
                     priority = { name -> priorityShardExecutor.execute { lex.loadShardSync(name) } }
                 )
@@ -498,6 +513,7 @@ class ImeService : InputMethodService() {
         currentInputConnection?.commitText(maybeTraditional(text), 1)
         // 阶段二十三：剪贴板/表情/文本上屏也进入输入记忆（更新接龙与最近词）
         if (memoryEnabled) inputMemory.record(text)
+        session.invalidateCandidateCache()           // 阶段二十四：接龙上下文变化
     }
 
     /**
@@ -675,6 +691,7 @@ class ImeService : InputMethodService() {
             currentInputConnection?.commitText(maybeTraditional(buf), 1)
             // 阶段二十三：原样拼音上屏 = 用户自造串，记住它下次同拼音可直接选
             if (memoryEnabled) inputMemory.record(buf, buf)
+            session.invalidateCandidateCache()       // 阶段二十四：自造词进入记忆
             applyComposingAndRender(session.reset())
         }
     }
@@ -687,11 +704,32 @@ class ImeService : InputMethodService() {
     /**
      * 阶段二十：分片就绪 → 去抖一次候选刷新。
      * 后台可能连续加载多片（预热的 6 片 + 动态片），若每片都全量重算候选
-     * 会造成无谓开销；40ms 内合并为一次 session.refresh()，闭环补上候选。
+     * 会造成无谓开销；16ms 内合并为一次 session.refresh()，闭环补上候选；
+     * 当前 buffer 的分片就绪时改由 onShardLoadedRefresh() 立即刷新，不去抖。
      */
     private fun scheduleShardRefresh() {
         mainHandler.removeCallbacks(shardRefresh)
         mainHandler.postDelayed(shardRefresh, SHARD_REFRESH_DEBOUNCE_MS)
+    }
+
+    /**
+     * 阶段二十四 · 首帧候选闭环：分片加载完成回调到达时，若**当前正在输入的
+     * buffer 所属分片刚就绪**，立即失效缓存并刷新候选（不等 16ms 去抖）；
+     * 其余分片（预热片）仍走去抖合并，避免连续加载触发多次重算。
+     * 这是「减少候选词等待时长」的最后一环：用户按键 → 高优通道解析 →
+     * 该片就绪 → 同一次回调里候选即上屏。
+     */
+    private fun onShardLoadedRefresh() {
+        if (!lexiconLoaded) return
+        val buf = session.state().buffer
+        val lex = loadedLexicon
+        if (buf.isNotEmpty() && lex != null && lex.isShardReady(buf)) {
+            mainHandler.removeCallbacks(shardRefresh)
+            session.invalidateCandidateCache()
+            applyComposingAndRender(session.refresh())
+        } else {
+            scheduleShardRefresh()
+        }
     }
 
     /**
@@ -741,6 +779,7 @@ class ImeService : InputMethodService() {
         ic.setComposingText("", 1)
         ic.commitText(maybeTraditional(clean), 1)
         if (memoryEnabled) inputMemory.record(clean)   // 阶段二十三：语音结果进入输入记忆
+        session.invalidateCandidateCache()           // 阶段二十四：接龙上下文变化
         applyComposingAndRender(session.state())
     }
 
@@ -812,6 +851,7 @@ class ImeService : InputMethodService() {
                         } else {
                             ic.commitText(maybeTraditional(text), 1)
                             if (memoryEnabled) inputMemory.record(text)
+                            session.invalidateCandidateCache()
                         }
                     }
                 }
@@ -906,6 +946,7 @@ class ImeService : InputMethodService() {
         val pageSize = prefs.getInt(KEY_PAGE_SIZE, 5).coerceIn(1, 9)
         val fontSize = prefs.getFloat(KEY_FONT_SIZE, 14f).coerceIn(8f, 48f)
         memoryEnabled = prefs.getBoolean(KEY_INPUT_MEMORY, true)   // 阶段二十三热更新
+        session.invalidateCandidateCache()   // 阶段二十四：配置/记忆开关变化 → 缓存失效
         session.pageSize = pageSize
         candidateBar?.applyConfig(pageSize, fontSize)
         candidateBar?.render(session.state())
