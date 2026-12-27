@@ -18,6 +18,7 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
@@ -103,10 +104,16 @@ class MinimalKeyboardView @JvmOverloads constructor(
     var onEnterLongPress: (() -> Unit)? = null
     /** 阶段十二：剪贴板页点击某条历史文本 → 交给 ImeService 上屏。 */
     var onClipboardItem: ((String) -> Unit)? = null
+    /** 阶段二十三：按目录位置精准删除一条剪贴板历史（不是一刀切清空）。 */
+    var onClipboardRemove: ((Int) -> Unit)? = null
     /** 阶段十二：剪贴板页「清空」按钮 → 清空历史并刷新页。 */
     var onClipboardClear: (() -> Unit)? = null
     /** 阶段十二：剪贴板历史快照（由 ImeService 的 ClipboardBoard 提供）。 */
     var clipboardProvider: (() -> List<String>)? = null
+    /** 阶段二十三：第二行「输入记忆」横排目录的数据/点击/逐条遗忘。 */
+    var memoryWordsProvider: (() -> List<String>)? = null
+    var onMemoryItem: ((String) -> Unit)? = null
+    var onMemoryRemove: ((String) -> Unit)? = null
     /**
      * 阶段十三：长按退格键继续**上滑** → 清空当前输入框全部内容
      * （ImeService 走 deleteSurroundingText，失败兜底 selectAll + commitText("")）。
@@ -526,37 +533,137 @@ class MinimalKeyboardView @JvmOverloads constructor(
      * 因此切页**不改变 IME 窗口高度**，输入框不会被二次 resize 遮挡。
      * 键面为截断显示（8 字 + …），点击回调传完整文本，上屏语义由 ImeService.onText 处理。
      */
+    /**
+     * 阶段二十三：一条**横排目录**（类目录/标签栏，可左右滑动）。
+     * 每张卡片 = 序号 + 缩略文本 + × 精准删除；点击卡片上屏/挑选，
+     * 点击 × 只删这一条，其余条目与顺序完全不动。
+     */
+    private fun directoryBar(
+        title: String,
+        labels: List<String>,
+        onPick: (Int) -> Unit,
+        onDelete: (Int) -> Unit
+    ): HorizontalScrollView {
+        val strip = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val tag = TextView(context).apply {
+            text = title
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor(COLOR_HINT))
+            setPadding(dp(6), 0, dp(4), 0)
+        }
+        strip.addView(tag, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT))
+        if (labels.isEmpty()) {
+            val empty = TextView(context).apply {
+                text = "$title暂无内容"
+                textSize = 13f
+                setTextColor(Color.parseColor(COLOR_HINT))
+                setPadding(dp(10), 0, dp(10), 0)
+            }
+            strip.addView(empty, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT))
+        }
+        for (i in labels.indices) {
+            val label = labels[i]
+            val short = if (label.length > 10) label.substring(0, 10) + "…" else label
+            val card = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(7), 0, dp(3), 0)
+                background = keyDrawable(Face.LETTER)
+                isClickable = true
+                contentDescription = "$title第 ${i + 1} 条：$label"
+                setOnClickListener { onPick(i) }
+            }
+            val num = TextView(context).apply {
+                text = "${i + 1}"
+                textSize = 11f
+                setTextColor(Color.parseColor(COLOR_HINT))
+                setPadding(0, 0, dp(5), 0)
+            }
+            card.addView(num, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            val body = TextView(context).apply {
+                text = short
+                textSize = 14f
+                setTextColor(Color.parseColor(COLOR_TEXT))
+                maxLines = 1
+            }
+            card.addView(body, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            val del = TextView(context).apply {
+                text = "×"
+                textSize = 18f
+                gravity = Gravity.CENTER
+                setTextColor(Color.parseColor(COLOR_HINT))
+                setPadding(dp(6), 0, dp(2), 0)
+                isClickable = true
+                contentDescription = "删除$title第 ${i + 1} 条：$label"
+                setOnClickListener { onDelete(i) }
+            }
+            card.addView(del, LinearLayout.LayoutParams(
+                dp(26), LinearLayout.LayoutParams.MATCH_PARENT))
+            strip.addView(card, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.MATCH_PARENT).apply {
+                setMargins(dp(2), dp(6), dp(2), dp(6))
+            })
+        }
+        return HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = false
+            addView(strip)
+        }
+    }
+
+    /**
+     * 阶段二十三 · 剪贴板页重排：3 行内容 + 统一功能行，总高仍 4 行 × 58dp。
+     *  - 第 1 行：剪贴板**横排目录**（序号卡片 + × 精准删除单条）；
+     *  - 第 2 行：输入记忆**横排目录**（最近学习的词，同样可逐条遗忘）；
+     *  - 第 3 行：显式「清空全部」+「返回 ABC」+ 目录说明；
+     *  - 第 4 行：与所有页面共用的功能行。
+     * 「清空」不再等于唯一删除方式：逐条 × 与清空全部语义分离。
+     */
     private fun buildClipboardRows() {
         val items = clipboardProvider?.invoke() ?: emptyList()
-        var idx = 0
-        for (r in 0 until 3) {
-            addRow { row ->
-                for (c in 0 until 3) {
-                    if (r == 2 && c == 2) {
-                        val clear = makeKey("清空", 10f / 3f, Face.FUNCTION, 16f)
-                        clear.contentDescription = "清空剪贴板历史"
-                        clear.setOnClickListener {
-                            onClipboardClear?.invoke()
-                            refreshClipboard()
-                        }
-                        row.addView(clear)
-                    } else {
-                        val text = items.getOrNull(idx)
-                        idx++
-                        val label = if (text == null) "—"
-                            else if (text.length > 8) text.substring(0, 8) + "…" else text
-                        val key = makeKey(label, 10f / 3f, Face.LETTER, 14f)
-                        if (text != null) {
-                            key.contentDescription = "剪贴板：$text"
-                            key.setOnClickListener { onClipboardItem?.invoke(text) }
-                        } else {
-                            key.isEnabled = false
-                            key.alpha = 0.45f
-                        }
-                        row.addView(key)
-                    }
-                }
+        addRow { row ->
+            row.addView(directoryBar(
+                title = "剪贴板",
+                labels = items,
+                onPick = { i -> onClipboardItem?.invoke(items[i]) },
+                onDelete = { i -> onClipboardRemove?.invoke(i); refreshClipboard() }
+            ), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+        val words = memoryWordsProvider?.invoke() ?: emptyList()
+        addRow { row ->
+            row.addView(directoryBar(
+                title = "输入记忆",
+                labels = words,
+                onPick = { i -> onMemoryItem?.invoke(words[i]) },
+                onDelete = { i -> onMemoryRemove?.invoke(words[i]); refreshClipboard() }
+            ), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+        addRow { row ->
+            val clearAll = makeKey("清空全部", 4f, Face.FUNCTION, 15f)
+            clearAll.contentDescription = "清空全部剪贴板历史与输入记忆目录"
+            clearAll.setOnClickListener {
+                onClipboardClear?.invoke()
+                refreshClipboard()
             }
+            row.addView(clearAll)
+            val back = makeKey("返回 ABC", 3f, Face.FUNCTION, 15f)
+            back.contentDescription = "返回字母键盘"
+            back.setOnClickListener { page = Page.LETTERS; buildRows() }
+            row.addView(back)
+            val tip = makeKey("× 单条删除", 3f, Face.LETTER, 13f)
+            tip.contentDescription = "目录卡片右侧 × 可精准删除单条"
+            tip.isEnabled = false
+            tip.alpha = 0.7f
+            row.addView(tip)
         }
         buildFunctionRow(pageSwitchLabel = "ABC", pageSwitch = { page = Page.LETTERS })
     }
