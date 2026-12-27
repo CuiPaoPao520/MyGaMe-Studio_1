@@ -5,19 +5,25 @@ import android.content.ClipboardManager
 import android.content.Context
 
 /**
- * ClipboardBoard.kt — 阶段十二：剪贴板（对标微信输入法的「剪贴板/最近复制」）。
+ * ClipboardBoard.kt — 阶段十二剪贴板 / 阶段二十三深度完善。
  *
  * 职责：把系统剪贴板最近复制的文本收集成一份**内存历史**，供键盘的
- * CLIPBOARD 页展示与点击上屏；不写文件、不引第三方库、不改 IME 窗口高度。
+ * CLIPBOARD 页横排目录展示与点击上屏；不写文件、不引第三方库、不改 IME 窗口高度。
+ *
+ * 【阶段二十三 · 精准删除】历史按稳定索引暴露（最近复制在前 = 目录从左到右）：
+ *  - removeAt(index) 只删指定一条，其余条目顺序完全不变；
+ *  - remove(text) 按文本删一条（去重保证文本唯一）；
+ *  - clear() 仍是「清空全部」显式语义，UI 上不再把它当作唯一删除入口。
+ * 每次删除都通过 listener 通知 UI 重建横排目录，不动系统剪贴板本身。
  *
  * 合规说明：Android 10+ 仅允许前台应用/默认输入法在前台读剪贴板。
  * 本类只在 ImeService 键盘可见（onStartInputView / OnPrimaryClipChanged）
  * 期间读取 primaryClip，后台不轮询、不常驻监听之外做任何访问。
  *
  * 数据策略：去重（相同文本只保留最新一条）、跳过空白、单条截断 MAX_CHARS、
- * 历史上限 MAX_ITEMS；新条目插到表头（最近复制在最前）。
- * 历史是会话内存态，IME 进程重启后由 start() 的首次 capture() 恢复当前
- * 剪贴板内容一条，避免把无关旧数据持久化。【沙盒不可验证，需本地 Android Studio 验证】
+ * 历史上限 MAX_ITEMS；新条目插到表头。历史是会话内存态，IME 进程重启后
+ * 由 start() 的首次 capture() 恢复当前剪贴板内容一条。
+ * 【沙盒不可验证：所有 Android 相关，需本地 Android Studio 验证】
  */
 class ClipboardBoard(context: Context) {
 
@@ -37,14 +43,14 @@ class ClipboardBoard(context: Context) {
         listener?.invoke()
     }
 
-    /** 历史只读快照（最近复制在前）。 */
+    /** 历史只读快照（最近复制在前），下标即横排目录的稳定位置。 */
     fun history(): List<String> = items.toList()
 
     fun size(): Int = items.size
 
     /**
      * 注册监听并立即采集一次当前剪贴板（此时 IME 已在前台，读剪贴板合规）。
-     * onChanged 用于通知 KeyboardView 在 CLIPBOARD 页重建行。
+     * onChanged 用于通知 KeyboardView 在 CLIPBOARD 页重建横排目录。
      */
     fun start(onChanged: () -> Unit) {
         listener = onChanged
@@ -88,7 +94,7 @@ class ClipboardBoard(context: Context) {
         add(text)
     }
 
-    /** 手动加入一条（供未来「复制输入框选中文本」等扩展调用）。 */
+    /** 手动加入一条（供「复制输入框选中文本」等扩展调用）。 */
     fun add(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
@@ -98,8 +104,25 @@ class ClipboardBoard(context: Context) {
         while (items.size > MAX_ITEMS) items.removeAt(items.size - 1)
     }
 
-    /** 清空历史（面板「清空」按钮），不动系统剪贴板本身。 */
+    /**
+     * 阶段二十三：按目录位置**精准删除一条**，其余条目与顺序完全不动。
+     * 越界静默忽略；删除后通知 UI 重建（不动系统剪贴板）。
+     */
+    fun removeAt(index: Int) {
+        if (index !in items.indices) return
+        items.removeAt(index)
+        listener?.invoke()
+    }
+
+    /** 阶段二十三：按文本精准删除一条（去重保证文本唯一）。 */
+    fun remove(text: String) {
+        val idx = items.indexOf(text)
+        if (idx >= 0) removeAt(idx)
+    }
+
+    /** 清空全部历史（面板「清空全部」按钮的显式语义），不动系统剪贴板本身。 */
     fun clear() {
         items.clear()
+        listener?.invoke()
     }
 }
