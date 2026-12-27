@@ -15,29 +15,32 @@ import kotlin.collections.LinkedHashMap
  * （如 `ni/hao 你好 10000`），'#' 注释行忽略；简拼键由音节首字母自动派生
  * （ni/hao → n/h）。
  *
- * 【阶段二十 · 打字卡顿修复（P0）】
- * 阶段十九的 ensureShard() 在按键的 UI 线程里 **同步解析 ~1MB 分片文本 +
- * 重建全量索引与 sortedKeys 排序**；常驻 6 片满时还清空重建，于是连续换
- * 首字母时反复加载/清空，掉帧明显；FuzzyCorrector 的 48 个变体与 Composer
- * 的 beam DP 又会放大这条路径 —— 这就是「打字卡顿」的直接原因。
+ * 【阶段二十二 · 候选延迟 3~7 秒修复（P0）】
+ * 阶段二十把分片解析移出 UI 线程，但留了两个隐藏瓶颈：
+ *  1. attachLoader(prefetch=6片) 在 lexicon-loader 线程**同步**加载 6 片，
+ *     且每加载一片就 buildSnapshot 重建**全量**索引并对全部键排序
+ *     （累计 24 万键反复 sort）；加载完才 `lexiconLoaded=true`。
+ *     于是冷启动后 3~7 秒内 lexiconProvider 返回 null，打字全程无候选——
+ *     这正是真机「打完字候选栏延迟 3~7 秒才出文字」的根因。
+ *  2. 全局索引让单次查询成本随常驻分片数增长。
  *
- * 现改为 **不可变快照 + 后台加载**：
- *  - 所有索引打包进一个 @Volatile Snapshot 引用，UI 线程只读引用，零锁、
- *    零解析、零排序；
- *  - 分片未就绪时前台当次返回空候选（降级），并由 requestShard 把
- *    loadShardSync 交给 ImeService 注入的后台执行器；
- *  - 后台构建新 Snapshot 后原子替换，再回调 onShardLoaded → 主线程去抖
- *    刷新候选（闭环，不丢结果）；
- *  - 常用 4 片 pinned 常驻不淘汰，避免高频首字母被换出后反复重加载；
- *  - requestShard 用并发集合去重，一次按键不会启动重复解析任务。
+ * 现改为 **分片局部索引 + 先发布后预热**：
+ *  - 每个分片自带 pinyinIndex / initialsIndex / 两份有序键表，加载时只构建
+ *    并排序**这一片**（约 2 万键，几十毫秒），不再全量重建；
+ *  - 全拼索引键与简拼索引键的首字母都等于词首音节首字母，所以
+ *    plan.key() 的首字母可唯一定位分片：matchPlan / exactMatches 只查那一片，
+ *    **查询成本与百万词库总规模完全无关**；
+ *  - attachLoader 只装配执行器，prefetch 目标异步提交给后台执行器后立即返回；
+ *    ImeService 先 `lexiconLoaded=true` 发布再预热，候选从第一帧就可查；
+ *  - 分片未就绪当次降级空候选，加载完成回调 → 主线程 40ms 去抖 refresh 补齐。
  *
  * **对外接口完全不变**：load(context, assetPath)、size、allEntries、
- * exactMatches、lookup 的签名与 ③ 合并规则一字未改；
- * 若 assets 里没有分片目录，自动回退到旧的单文件全量加载（兼容降级）。
+ * attachLoader、loadShardSync、isShardReady、exactMatches、lookup 的签名与
+ * ③ 合并规则一字未改；若 assets 里没有分片目录，自动回退单文件全量加载。
  *
  * 【约束 3】由 ImeService 在首次 onStartInputView 用后台线程调用 load()，
  * 加载完成前走降级（无候选但不崩溃）。
- * 【约束 4】UI 线程的单次按键成本收敛为「只读快照 + 前缀二分 + 命中排序」，
+ * 【约束 4】UI 线程的单次按键成本收敛为「只读快照 + 单片前缀二分 + 命中排序」，
  * 分片解析完全移出 UI 线程；MAX_HITS_PER_PLAN=240 仍给同步查表设上界。
  */
 
@@ -49,14 +52,22 @@ data class Entry(val pinyin: String, val word: String, val freq: Int) {
             .joinToString("/") { it[0].toString() }
 }
 
-/** 阶段二十：不可变索引快照，后台整体构建、前台只读引用。 */
-private class Snapshot(
-    val loaded: LinkedHashMap<String, List<Entry>>,
-    val pinned: Set<String>,
+/**
+ * 阶段二十二：单个分片的**局部**索引。加载时构建一次，之后只读。
+ * pinyinKeys / initialsKeys 只含本片键，规模约 2 万，与总词库无关。
+ */
+private class ShardIndex(
+    val entries: List<Entry>,
     val pinyinIndex: Map<String, List<Entry>>,
     val initialsIndex: Map<String, List<Entry>>,
-    val sortedKeys: Map<String, List<String>>,
-    val residentEntries: List<Entry>
+    val pinyinKeys: List<String>,
+    val initialsKeys: List<String>
+)
+
+/** 不可变快照：后台整体替换引用，前台只读，零锁零解析。 */
+private class Snapshot(
+    val shards: LinkedHashMap<String, ShardIndex>,
+    val pinned: Set<String>
 )
 
 class Lexicon private constructor(
@@ -67,73 +78,66 @@ class Lexicon private constructor(
     initialEntries: List<Entry> = emptyList()
 ) {
 
-    /** 阶段二十：由 ImeService 注入后台分片执行器与加载完成回调。 */
+    /** 由 ImeService 注入后台分片执行器与加载完成回调。 */
     @Volatile private var shardExecutor: ((String) -> Unit)? = null
+    /** 阶段二十二：按键触发的分片加载走独立高优通道，不被 6 片预热队列堵塞。 */
+    @Volatile private var priorityExecutor: ((String) -> Unit)? = null
     @Volatile private var onShardLoaded: (() -> Unit)? = null
     private val requested = ConcurrentHashMap.newKeySet<String>()
     private val buildLock = Any()
 
-    @Volatile private var snapshot: Snapshot = buildSnapshot(
-        LinkedHashMap<String, List<Entry>>().apply {
-            if (shardContext == null && initialEntries.isNotEmpty()) {
-                put("all", initialEntries)
-            }
+    @Volatile private var snapshot: Snapshot = Snapshot(
+        LinkedHashMap<String, ShardIndex>().apply {
+            if (shardContext == null) put("all", buildShardIndex(initialEntries))
         },
-        if (shardContext == null) setOf("all") else emptySet()
+        if (shardContext == null) setOf("all") else PINNED
     )
 
-    val size: Int get() = if (shardContext != null) totalSize else snapshot.residentEntries.size
-    val allEntries: List<Entry> get() = snapshot.residentEntries.toList()
+    val size: Int get() = if (shardContext != null) totalSize
+                          else (snapshot.shards["all"]?.entries?.size ?: 0)
+    val allEntries: List<Entry> get() =
+        snapshot.shards.values.flatMap { it.entries }.toList()
     /** 当前常驻分片名（调试/自检用，不影响查表语义）。 */
-    val residentShardNames: List<String> get() = snapshot.loaded.keys.toList()
+    val residentShardNames: List<String> get() = snapshot.shards.keys.toList()
     /** manifest 登记的 26 个分片词条数（调试用）。 */
     val shardCountsView: Map<String, Int> get() = shardCounts.toMap()
     /** 常用 pinned 分片（自检用）。 */
     val pinnedShardNames: Set<String> get() = snapshot.pinned
 
-    /** 从 loaded 分片整体构建不可变索引；只由后台线程调用。 */
-    private fun buildSnapshot(
-        loaded: LinkedHashMap<String, List<Entry>>,
-        pinned: Set<String>
-    ): Snapshot {
+    /** 只构建一片的局部索引；由后台线程调用，不碰其它分片。 */
+    private fun buildShardIndex(entries: List<Entry>): ShardIndex {
         val pi = HashMap<String, MutableList<Entry>>()
         val ii = HashMap<String, MutableList<Entry>>()
-        val all = ArrayList<Entry>()
-        for ((_, list) in loaded) {
-            for (e in list) {
-                pi.getOrPut(e.pinyin) { ArrayList() }.add(e)
-                ii.getOrPut(e.initials) { ArrayList() }.add(e)
-                all.add(e)
-            }
+        for (e in entries) {
+            pi.getOrPut(e.pinyin) { ArrayList() }.add(e)
+            ii.getOrPut(e.initials) { ArrayList() }.add(e)
         }
-        val keys = LinkedHashMap<String, List<String>>().apply {
-            put("pinyin", pi.keys.sorted())
-            put("initials", ii.keys.sorted())
-        }
-        return Snapshot(loaded, pinned, pi, ii, keys, all)
+        return ShardIndex(entries, pi, ii, pi.keys.sorted(), ii.keys.sorted())
     }
 
     /**
-     * 阶段二十：注入后台加载器并可选预加载常用分片。
-     * 由 ImeService 在词库懒加载的后台线程里调用；prefetch 同步执行，
-     * 但因为在后台线程，不会阻塞任何按键。
+     * 阶段二十二：装配后台加载器，prefetch **异步**提交后立即返回。
+     * 不再在这里同步解析任何分片——发布与预热彻底解耦。
      */
     fun attachLoader(
         executor: (String) -> Unit,
         onLoaded: () -> Unit,
-        prefetch: Collection<String> = emptyList()
+        prefetch: Collection<String> = emptyList(),
+        priority: ((String) -> Unit)? = null
     ) {
         shardExecutor = executor
+        priorityExecutor = priority
         onShardLoaded = onLoaded
-        val ctx = shardContext ?: return
+        if (shardContext == null) return
         val targets = prefetch.filter { it.length == 1 && it[0] in 'a'..'z' }
             .map { it[0].toString() }.toSet()
         for (name in PINNED + targets) {
-            if (!snapshot.loaded.containsKey(name)) loadShardSync(name)
+            if (snapshot.shards.containsKey(name)) continue
+            if (requested.add(name)) executor(name)   // 排队到后台单线程，不阻塞本线程
         }
     }
 
-    /** 阶段二十：后台执行的分片解析（同步语义，但绝不在 UI 线程调用）。 */
+    /** 后台执行的分片解析（同步语义，但绝不在 UI 线程 / 发布线程调用）。 */
     fun loadShardSync(name: String) {
         val ctx = shardContext ?: return
         if (name.length != 1 || name[0] !in 'a'..'z') return
@@ -149,6 +153,7 @@ class Lexicon private constructor(
                     val parts = line.split(Regex("\\s+"))
                     if (parts.size != 3) continue
                     val freq = parts[2].toIntOrNull() ?: continue
+                    // 阶段十：单行损坏不应拖垮整个词库，跳过非法行继续加载
                     if (freq < 0 || parts[0].isEmpty() || parts[1].isEmpty()) continue
                     if (parts[0].split("/").any { it.isEmpty() }) continue
                     parsed.add(Entry(parts[0], parts[1], freq))
@@ -159,9 +164,11 @@ class Lexicon private constructor(
             requested.remove(name)
             return
         }
+        // 只排序这一片的 ~2 万键，不再重建/排序全量索引
+        val index = buildShardIndex(parsed)
         synchronized(buildLock) {
             val old = snapshot
-            val next = LinkedHashMap(old.loaded)
+            val next = LinkedHashMap(old.shards)
             // pinned 常驻；动态槽满时只淘汰最旧的动态片，避免高频首字母反复重加载
             val dynamic = next.keys.filter { it !in old.pinned }.toList()
             if (!next.containsKey(name) &&
@@ -169,23 +176,22 @@ class Lexicon private constructor(
             ) {
                 next.remove(dynamic[0])
             }
-            next[name] = parsed
-            snapshot = buildSnapshot(next, old.pinned)
+            next[name] = index
+            snapshot = Snapshot(next, old.pinned)   // 原子替换引用，零全量重建
         }
         requested.remove(name)
         onShardLoaded?.invoke()
     }
 
-    /** 阶段二十：非阻塞 — 分片未就绪时只登记一次后台加载请求。
-     *  同时限制待加载队列，避免纠错/组句的多变体一次性排队解析 26 片，
-     *  后台 CPU 风暴同样会抢 UI 帧；被限流的分片由下一次按键的 lookup 再补请求。 */
+    /** 非阻塞：分片未就绪时只登记一次后台加载请求。
+     *  待加载队列上限避免纠错/组句多变体一次性排队 26 片抢后台 CPU。 */
     private fun requestShard(c: Char) {
         val name = c.toString()
         val ctx = shardContext ?: return
-        if (snapshot.loaded.containsKey(name)) return
+        if (snapshot.shards.containsKey(name)) return
         if (requested.size >= MAX_PENDING_SHARDS) return
-        if (!requested.add(name)) return              // 去重，避免重复解析任务
-        val ex = shardExecutor
+        if (!requested.add(name)) return
+        val ex = priorityExecutor ?: shardExecutor
         if (ex == null) {
             requested.remove(name)
             return
@@ -194,43 +200,44 @@ class Lexicon private constructor(
     }
 
     /**
-     * 阶段二十：取得可用于 prefix 的只读快照；未就绪返回 null 并触发后台加载。
-     * 兼容模式（无分片）永远返回当前快照。
+     * 阶段二十二：只读定位 prefix 所属分片的局部索引，**不触发任何重建**；
+     * 未就绪返回 null 并触发后台加载。兼容模式（无分片）永远返回 "all"。
      */
-    private fun readySnapshot(prefix: String): Snapshot? {
+    private fun readyShard(prefix: String): ShardIndex? {
         val snap = snapshot
-        if (shardContext == null) return snap
+        if (shardContext == null) return snap.shards["all"]
         val c = prefix.firstOrNull()?.lowercaseChar() ?: return null
         if (c !in 'a'..'z') return null
-        if (!snap.loaded.containsKey(c.toString())) {
+        val shard = snap.shards[c.toString()]
+        if (shard == null) {
             requestShard(c)
             return null
         }
-        return snap
+        return shard
     }
 
     /**
-     * 阶段二十：只读判断是否已就绪，**不触发任何加载**。
+     * 只读判断是否已就绪，**不触发任何加载**。
      * ImeSession 用它守卫纠错/组句：分片未就绪时这两条放大链路本来也查不到
-     * 候选，直接跳过可避免 UI 线程空跑 48 个变体与后台排队风暴。
+     * 候选，直接跳过可避免 UI 线程空跑 48 个变体。
      */
     fun isShardReady(prefix: String): Boolean {
         val snap = snapshot
         if (shardContext == null) return true
         val c = prefix.firstOrNull()?.lowercaseChar() ?: return false
-        return c in 'a'..'z' && snap.loaded.containsKey(c.toString())
+        return c in 'a'..'z' && snap.shards.containsKey(c.toString())
     }
 
     companion object {
         /**
          * 阶段八：单方案命中上限，给同步查表设成本上界。
          * 10 万词库规模下宽前缀命中为千级，收集全部命中按词频取 topN 约 1-3ms；
-         * 阶段十九分片、阶段二十快照化后单片规模更小，预算依然成立。
+         * 阶段二十二分片局部索引后单片规模更小，预算依然成立。
          */
         private const val MAX_HITS_PER_PLAN = 240
-        /** 阶段二十：常驻分片上限，控制 IME 进程内存。 */
+        /** 常驻分片上限，控制 IME 进程内存。 */
         private const val MAX_RESIDENT_SHARDS = 6
-        /** 阶段二十：后台待加载队列上限，防止一次性排队解析过多分片抢占 CPU。 */
+        /** 后台待加载队列上限（仅约束按键动态请求，prefetch 走独立去重路径）。 */
         private const val MAX_PENDING_SHARDS = 3
         /** 高频首字母，常驻不淘汰，避免打字时反复换片。 */
         private val PINNED = setOf("n", "s", "z", "c")
@@ -295,8 +302,8 @@ class Lexicon private constructor(
      * 只读查询，不改变 lookup 的既有合并规则。
      */
     fun exactMatches(pinyin: String): List<Entry> {
-        val snap = readySnapshot(pinyin) ?: return emptyList()
-        val hits = ArrayList(snap.pinyinIndex[pinyin] ?: return emptyList())
+        val shard = readyShard(pinyin) ?: return emptyList()
+        val hits = ArrayList(shard.pinyinIndex[pinyin] ?: return emptyList())
         hits.sortWith(compareBy<Entry>({ -it.freq }, { it.word }))
         return hits
     }
@@ -320,12 +327,12 @@ class Lexicon private constructor(
         return if (limit == null) result else result.subList(0, minOf(limit, result.size))
     }
 
-    /** 单方案命中：统一前缀匹配，结果按 freq 降序、word 字典序稳定排序。 */
+    /** 单方案命中：只查所属分片的局部索引，结果按 freq 降序、word 字典序稳定排序。 */
     private fun matchPlan(plan: PinyinSplitter.SplitPlan): List<Entry> {
         val prefix = plan.key()
-        val snap = readySnapshot(prefix) ?: return emptyList()   // 阶段二十：降级 + 后台补加载
-        val index = if (plan.indexKind == "pinyin") snap.pinyinIndex else snap.initialsIndex
-        val keys = snap.sortedKeys[plan.indexKind] ?: return emptyList()
+        val shard = readyShard(prefix) ?: return emptyList()   // 降级 + 后台补加载
+        val index = if (plan.indexKind == "pinyin") shard.pinyinIndex else shard.initialsIndex
+        val keys = if (plan.indexKind == "pinyin") shard.pinyinKeys else shard.initialsKeys
         val hits = ArrayList<Entry>()
         var k = lowerBound(keys, prefix)
         while (k < keys.size) {
@@ -341,8 +348,8 @@ class Lexicon private constructor(
             k++
         }
         // 【阶段十 · 质量修复】收集全部命中、按词频降序取 topN，
-        // 旧实现按字典序截断会漏掉字典序靠后的高频词。分片模式下单个
-        // 前缀最多命中一个分片内的键，规模受控，同步查表仍然安全。
+        // 旧实现按字典序截断会漏掉字典序靠后的高频词。阶段二十二下只扫单片
+        // 局部键表，规模受控，同步查表仍然安全，且成本不随总词库增长。
         hits.sortWith(compareBy<Entry>({ -it.freq }, { it.word }))
         return if (hits.size > MAX_HITS_PER_PLAN) hits.take(MAX_HITS_PER_PLAN) else hits
     }
