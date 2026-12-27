@@ -56,6 +56,9 @@ import android.widget.TextView
  * 按键音/振动反馈（跟随系统触觉、AudioManager 标准音效），无需在每个监听器里手写；
  * 长按字母/emoji 弹窗改同色系面板 + 描边 + 白圆角胶囊按压态。
  * 4 行结构、权重、窗口高度、核心算法均不变。
+ * 【阶段十六 · 深度还原】行高 50→54dp、圆角 10→11dp，白键更接近截图的
+ * 舒展比例；新增 openMorePage() 供顶部 ⋯ 圆标直达 MORE 更多符号页。
+ * 4 行结构与各行总权重 10.0 不变，窗口高度一次性变化后仍恒定。
  *
  * 【阶段八 · 交互补全】空格键动态文案（中文编辑态有候选显示「选词」）、
  * 回车/发送长按直接换行（对齐微信长按发送换行）；两者都只改文字/加回调，
@@ -149,7 +152,7 @@ class MinimalKeyboardView @JvmOverloads constructor(
         private const val COLOR_DIVIDER = "#DDE2EA"
         private const val COLOR_PANEL = "#F5F6F8"
         private const val COLOR_PANEL_STROKE = "#E3E7EE"
-        private const val CORNER_DP = 10
+        private const val CORNER_DP = 11
         /* 阶段十三：退格键上滑手势阈值（dp）。HINT 起显示提示气泡，CLEAR 触发清空。 */
         private const val SWIPE_HINT_DP = 16
         private const val SWIPE_CLEAR_DP = 40
@@ -203,6 +206,8 @@ class MinimalKeyboardView @JvmOverloads constructor(
 
     /** 阶段十五：顶部工具栏圆按钮的公开动作，全部复用已有页/弹窗/模式逻辑，无空入口。 */
     fun openSymbolsPage() { page = Page.SYMBOLS; buildRows() }
+    /** 阶段十六：顶部工具栏 ⋯ 直接进入 MORE 更多符号页（与符号页「更多」同路径）。 */
+    fun openMorePage() { page = Page.MORE; buildRows() }
     fun openClipboardPage() { page = Page.CLIPBOARD; buildRows() }
     fun showEmojiPicker() { emojiAnchor?.let { showLongPopup(it, EMOJIS) } }
     /** 复用「中/英」键的点击链路，保证 onModeChanged 与 ImeService 双向同步。 */
@@ -244,7 +249,7 @@ class MinimalKeyboardView @JvmOverloads constructor(
     private fun newRow(): LinearLayout = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(50))
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(54))
     }
 
     /** 切页只重建 4 行，总高度恒定，不触发 IME 窗口高度变化。 */

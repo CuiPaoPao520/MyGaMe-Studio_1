@@ -107,6 +107,10 @@ import android.widget.Toast
  * 中英键大小字复合、动作键默认「换行」。窗口高度一次性变化后恒定，
  * 输入框仍不被遮挡。
  *
+ * 【阶段十六 · v1.1.0 深度还原】顶部圆标 6→8（新增 ⋯更多符号页、⌨输入法选择，
+ * 均复用已有能力）；候选行空闲态改「常用标点快捷条」复合层，快捷标点走 onText；
+ * 键盘行高 50→54dp、圆角 11dp。80dp 候选栏 + 4 行键盘的高度仍一次性恒定。
+ *
  * 配置（候选数、字号）走 SharedPreferences，由 SettingsActivity 写入。
  * 【沙盒不可验证，需本地 Android Studio 验证】
  */
@@ -199,6 +203,10 @@ class ImeService : InputMethodService() {
                 onOpenEmoji = { this@ImeService.keyboard?.showEmojiPicker() }
                 onOpenSymbols = { this@ImeService.keyboard?.openSymbolsPage() }
                 onToggleChinese = { this@ImeService.keyboard?.toggleChineseMode() }
+                // 阶段十六：补齐 8 圆标 + 空闲态标点快捷条
+                onOpenMoreSymbols = { this@ImeService.keyboard?.openMorePage() }
+                onSwitchKeyboard = { this@ImeService.onSwitchKeyboard() }
+                onQuickText = { text -> this@ImeService.onText(text) }
                 render(session.state())       // 创建即渲染，避免空白栏
             }
         }
@@ -224,7 +232,7 @@ class ImeService : InputMethodService() {
         }
         if (inputRoot == null) {
             // 阶段十五：高度恒定 候选栏 80dp（工具栏/拼音行 44 + 候选行 36）+ 键盘
-            // WRAP_CONTENT（4 行 × 50dp + padding）。顶部复合层只切 visibility，
+            // WRAP_CONTENT（阶段十六 4 行 × 54dp + padding）。顶部复合层只切 visibility，
             // 不随「有无候选 / 展开态 / 工具栏」变化，输入框不会被二次挤没。
             val barHeight = (80 * resources.displayMetrics.density + 0.5f).toInt()
             inputRoot = LinearLayout(this).apply {

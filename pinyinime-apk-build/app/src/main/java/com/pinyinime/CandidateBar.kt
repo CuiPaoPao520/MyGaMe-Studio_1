@@ -49,6 +49,11 @@ import android.widget.TextView
  * 两层同容器切换 visibility，总高恒定为 80dp（44+36），输入框不跳动。
  * 背景 #EFF1F5 与键盘 #E8EAF1 同色系，圆标纯白 + 按压变灰。
  *
+ * 【阶段十六 · 深度还原】顶部圆形工具栏补齐到 **8 个**（新增 ⋯更多符号页、
+ * ⌨输入法选择，仍是全部真实交互、无假按钮）；下段 36dp 候选行改
+ * 「候选横滑 / 常用标点快捷条」复合层：空闲时显示 ，。？！、：；… 八个可点标点，
+ * 输入拼音时显示候选，同容器切 visibility，总高 80dp 恒定。
+ *
  * 只渲染 SessionState 快照，不算候选；点击回调交给 ImeSession 处理。
  * 字号/候选数仍由 SharedPreferences 经 applyConfig 热更新。
  */
@@ -73,11 +78,20 @@ class CandidateBar @JvmOverloads constructor(
     var onOpenEmoji: (() -> Unit)? = null
     var onOpenSymbols: (() -> Unit)? = null
     var onToggleChinese: (() -> Unit)? = null
+    /** 阶段十六：补齐到 8 个圆标，新增两个同样是真实交互的入口。 */
+    var onOpenMoreSymbols: (() -> Unit)? = null
+    var onSwitchKeyboard: (() -> Unit)? = null
+    /** 阶段十六：候选行空闲态的常用标点快捷条，点击直接上屏。 */
+    var onQuickText: ((String) -> Unit)? = null
 
     private val pinyinLabel = TextView(context)
     /** 顶部 44dp 复合层：输入拼音时显示拼音行，空闲时显示圆形工具栏。 */
     private lateinit var pinyinRow: LinearLayout
     private lateinit var toolRow: LinearLayout
+    /** 阶段十六：候选行空闲态的常用标点快捷条，与 scroller 同容器切 visibility。 */
+    private lateinit var quickRow: LinearLayout
+    /** 阶段十六：候选横滑区引用，render 中与 quickRow 互切 visibility。 */
+    private lateinit var scrollerLayer: HorizontalScrollView
     private val candidateRow = LinearLayout(context)
     private val candidateLabels = ArrayList<TextView>()
     private val dividers = ArrayList<View>()
@@ -167,7 +181,8 @@ class CandidateBar @JvmOverloads constructor(
         pinyinRow.addView(hideButton, LayoutParams(dp(32), LayoutParams.MATCH_PARENT))
         addView(topLayer, LayoutParams(LayoutParams.MATCH_PARENT, dp(PINYIN_ROW_DP)))
 
-        // ---------- 下段：横滑候选行（复刻截图首项绿色高亮） ----------
+        // ---------- 下段 36dp：候选 / 常用标点快捷条复合层（阶段十六） ----------
+        // 两层叠在同一个固定高度 FrameLayout，只切 visibility，高度恒定不触发 resize。
         candidateRow.apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -179,7 +194,14 @@ class CandidateBar @JvmOverloads constructor(
             addView(candidateRow, LayoutParams(
                 LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         }
-        addView(scroller, LayoutParams(LayoutParams.MATCH_PARENT, dp(CANDIDATE_ROW_DP)))
+        val candidateLayer = FrameLayout(context)
+        scrollerLayer = scroller
+        candidateLayer.addView(scroller, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        quickRow = buildQuickRow()
+        candidateLayer.addView(quickRow, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        addView(candidateLayer, LayoutParams(LayoutParams.MATCH_PARENT, dp(CANDIDATE_ROW_DP)))
         buildCandidateViews(pageSize)
 
         prevButton.setOnClickListener { onPageClick?.invoke(false) }
@@ -190,9 +212,10 @@ class CandidateBar @JvmOverloads constructor(
     }
 
     /**
-     * 阶段十五：按截图复刻顶部一排**白色圆形图标按钮**（6 个，等权重横排）。
-     * 每个都有真实交互，未实现的图片/翻译/皮肤/手势入口不放假按钮：
-     *  ＋(微信绿)设置 / 📋剪贴板 / 😀表情 / 123符号页 / 文A中英切换 / ∨收起键盘。
+     * 阶段十五：按截图复刻顶部一排**白色圆形图标按钮**（阶段十六补齐 8 个等权重横排）。
+     * 每个都有真实交互，未实现的图片/翻译/皮肤入口不放假按钮：
+     *  ＋(微信绿)设置 / 📋剪贴板 / 😀表情 / 123符号页 / ⋯更多符号页 /
+     *  ⌨输入法选择 / 文A中英切换 / ∨收起键盘。
      * 圆形用 GradientDrawable(OVAL) + StateListDrawable 按压变灰，直径 36dp。
      */
     private fun buildToolRow(): LinearLayout {
@@ -205,6 +228,8 @@ class CandidateBar @JvmOverloads constructor(
             Triple("📋", "剪贴板", { onOpenClipboard?.invoke() }),
             Triple("😀", "表情", { onOpenEmoji?.invoke() }),
             Triple("123", "符号数字页", { onOpenSymbols?.invoke() }),
+            Triple("⋯", "更多符号页", { onOpenMoreSymbols?.invoke() }),
+            Triple("⌨", "切换输入法", { onSwitchKeyboard?.invoke() }),
             Triple("文A", "中英切换", { onToggleChinese?.invoke() }),
             Triple("∨", "收起键盘", { onHide?.invoke() })
         )
@@ -215,7 +240,9 @@ class CandidateBar @JvmOverloads constructor(
             }
             val icon = TextView(context).apply {
                 text = glyph
-                textSize = if (glyph == "文A" || glyph == "123") 13f else 18f
+                textSize = if (glyph == "文A" || glyph == "123") 13f
+                           else if (glyph == "⋯" || glyph == "⌨") 16f
+                           else 18f
                 gravity = Gravity.CENTER
                 isClickable = true
                 isFocusable = false
@@ -233,6 +260,42 @@ class CandidateBar @JvmOverloads constructor(
             }
             cell.addView(icon, LayoutParams(dp(TOOL_ICON_DP), dp(TOOL_ICON_DP)))
             row.addView(cell)
+        }
+        return row
+    }
+
+    /**
+     * 阶段十六：候选行空闲态不再空白 —— 显示一排常用中文标点快捷条
+     * （，。？！、：；… 共 8 个，等权重），点击经 onQuickText 直接上屏。
+     * 复用与候选一致的按压白键质感，不改 36dp 高度、不阻塞输入会话。
+     */
+    private fun buildQuickRow(): LinearLayout {
+        val row = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val puncts = listOf("，", "。", "？", "！", "、", "：", "；", "…")
+        for (p in puncts) {
+            val item = TextView(context).apply {
+                text = p
+                textSize = 17f
+                gravity = Gravity.CENTER
+                isClickable = true
+                isFocusable = false
+                setTextColor(Color.parseColor(COLOR_TEXT))
+                background = StateListDrawable().apply {
+                    fun gd(color: String) = GradientDrawable().apply {
+                        setColor(Color.parseColor(color))
+                        cornerRadius = dp(8).toFloat()
+                    }
+                    addState(intArrayOf(android.R.attr.state_pressed), gd(COLOR_PRESSED))
+                    addState(intArrayOf(), gd("#00000000"))
+                }
+                contentDescription = "标点$p"
+                setOnClickListener { onQuickText?.invoke(p) }
+                layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f)
+            }
+            row.addView(item)
         }
         return row
     }
@@ -339,6 +402,10 @@ class CandidateBar @JvmOverloads constructor(
             else -> state.buffer
         }
         val words = if (expanded) state.allCandidates else state.candidates
+        // 阶段十六：空闲态（无 buffer）显示标点快捷条，有拼音时显示候选横滑区；
+        // 同容器切 visibility，36dp 高度恒定。
+        scrollerLayer.visibility = if (editing) VISIBLE else GONE
+        quickRow.visibility = if (editing) GONE else VISIBLE
         val base = if (expanded) 0 else state.page * pageSize
         for (i in candidateLabels.indices) {
             val v = candidateLabels[i]
