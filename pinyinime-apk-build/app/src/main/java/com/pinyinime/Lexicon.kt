@@ -163,14 +163,14 @@ class Lexicon private constructor(
             val old = snapshot
             val next = LinkedHashMap(old.loaded)
             // pinned 常驻；动态槽满时只淘汰最旧的动态片，避免高频首字母反复重加载
-            val dynamic = next.keys.filter { it !in next.pinned }.toList()
+            val dynamic = next.keys.filter { it !in old.pinned }.toList()
             if (!next.containsKey(name) &&
-                dynamic.size >= MAX_RESIDENT_SHARDS - next.pinned.size && dynamic.isNotEmpty()
+                dynamic.size >= MAX_RESIDENT_SHARDS - old.pinned.size && dynamic.isNotEmpty()
             ) {
                 next.remove(dynamic[0])
             }
             next[name] = parsed
-            snapshot = buildSnapshot(next, next.pinned)
+            snapshot = buildSnapshot(next, old.pinned)
         }
         requested.remove(name)
         onShardLoaded?.invoke()
