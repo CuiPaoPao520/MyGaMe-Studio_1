@@ -17,14 +17,14 @@ Loading package information...                                                  
   % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
                                  Dload  Upload  Total   Spent   Left   Speed
   0      0   0      0   0      0      0      0                              0  0      0   0      0   0      0      0      0                              0  0      0   0      0   0      0      0      0                              0
-  0      0   0      0   0      0      0      0                              0100 47.94M 100 47.94M   0      0 93.99M      0                              0100 47.94M 100 47.94M   0      0 93.98M      0                              0100 47.94M 100 47.94M   0      0 93.98M      0                              0
+  0      0   0      0   0      0      0      0                              0100 47.94M 100 47.94M   0      0 84.74M      0                              0100 47.94M 100 47.94M   0      0 84.73M      0                              0100 47.94M 100 47.94M   0      0 84.72M      0                              0
 4.3.stable.official.77dcf97d8
 ::endgroup::
 ::group::下载 Android 导出模板
   % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
                                  Dload  Upload  Total   Spent   Left   Speed
   0      0   0      0   0      0      0      0                              0  0      0   0      0   0      0      0      0                              0  0      0   0      0   0      0      0      0                              0
-  0      0   0      0   0      0      0      0                              0 25  0.99G  25 264.3M   0      0 244.7M      0   00:04   00:01   00:03 264.3M 54  0.99G  54 553.3M   0      0 266.1M      0   00:03   00:02   00:01 276.8M 83  0.99G  83 850.0M   0      0 273.1M      0   00:03   00:03         280.5M100  0.99G 100  0.99G   0      0 280.9M      0   00:03   00:03         280.5M100  0.99G 100  0.99G   0      0 280.9M      0   00:03   00:03         280.5M100  0.99G 100  0.99G   0      0 280.9M      0   00:03   00:03         280.5M
+  0      0   0      0   0      0      0      0                              0 23  0.99G  23 236.9M   0      0 188.6M      0   00:05   00:01   00:04 236.9M 48  0.99G  48 494.9M   0      0 219.4M      0   00:04   00:02   00:02 247.5M 67  0.99G  67 693.1M   0      0 212.9M      0   00:04   00:03   00:01 231.2M 88  0.99G  88 902.7M   0      0 212.2M      0   00:04   00:04         225.8M100  0.99G 100  0.99G   0      0 215.3M      0   00:04   00:04         225.8M100  0.99G 100  0.99G   0      0 215.3M      0   00:04   00:04         225.8M100  0.99G 100  0.99G   0      0 215.3M      0   00:04   00:04         225.8M
 模板文件数: 34
 ::endgroup::
 ::group::校验固定签名
@@ -168,7 +168,7 @@ Godot Engine v4.3.stable.official.77dcf97d8 - https://godotengine.org
 SMOKE_RESULT: PASS
 WARNING: ObjectDB instances leaked at exit (run with --verbose for details).
      at: cleanup (core/object/object.cpp:2284)
-ERROR: 5 resources still in use at exit (run with --verbose for details).
+ERROR: 6 resources still in use at exit (run with --verbose for details).
    at: clear (core/io/resource.cpp:604)
 冒烟断言全部通过 ✓
 ::endgroup::
@@ -274,7 +274,7 @@ Signed
 
 	export: step 105: Verifying APK...
 export: end
--rw-r--r-- 1 runner runner 23M Dec 27 05:39 /home/runner/work/MyGaMe-Studio_1/MyGaMe-Studio_1/src/yunvalley_monsoon_farm/build/yunvalley_stage1.apk
+-rw-r--r-- 1 runner runner 23M Dec 27 05:53 /home/runner/work/MyGaMe-Studio_1/MyGaMe-Studio_1/src/yunvalley_monsoon_farm/build/yunvalley_stage1.apk
 ::group::校验 APK 签名指纹
 签名块: META-INF/YUNVALLE.RSA
 APK  证书 SHA256: 8C7E97F9F576FC54A78188505F6E66F8C7D779954904A39D5F4780B7B1E8ADFA
@@ -310,7 +310,7 @@ You can use '--warning-mode all' to show the individual deprecation warnings and
 
 For more on this, please refer to https://docs.gradle.org/9.9.4/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
 
-BUILD SUCCESSFUL in 43s
+BUILD SUCCESSFUL in 40s
 1 actionable task: 1 executed
 Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.9.4/userguide/configuration_cache_enabling.html
 Fetching distribution.
@@ -332,8 +332,8 @@ Daemon will be stopped at the end of the build
 > Task :app:preDebugBuild UP-TO-DATE
 > Task :app:mergeDebugNativeDebugMetadata NO-SOURCE
 > Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
-> Task :app:generateDebugResValues
 > Task :app:checkDebugAarMetadata
+> Task :app:generateDebugResValues
 > Task :app:mapDebugSourceSetPaths
 > Task :app:generateDebugResources
 > Task :app:packageDebugResources
@@ -348,21 +348,25 @@ Daemon will be stopped at the end of the build
 > Task :app:compileDebugShaders NO-SOURCE
 > Task :app:generateDebugAssets UP-TO-DATE
 > Task :app:mergeDebugAssets
-> Task :app:desugarDebugFileDependencies
-> Task :app:compressDebugAssets
 > Task :app:processDebugManifestForPackage
-> Task :app:checkDebugDuplicateClasses
+> Task :app:compressDebugAssets
+> Task :app:desugarDebugFileDependencies
 > Task :app:mergeDebugStartupProfile
+> Task :app:checkDebugDuplicateClasses
+> Task :app:mergeDebugJniLibFolders
 > Task :app:processDebugResources
 > Task :app:mergeExtDexDebug
-> Task :app:mergeDebugJniLibFolders
-> Task :app:mergeLibDexDebug
 > Task :app:mergeDebugNativeLibs NO-SOURCE
 > Task :app:stripDebugDebugSymbols NO-SOURCE
+> Task :app:mergeLibDexDebug
 > Task :app:validateSigningDebug
 > Task :app:writeDebugAppMetadata
 > Task :app:writeDebugSigningConfigVersions
+
 > Task :app:compileDebugKotlin
+e: The daemon has terminated unexpectedly on startup attempt #1 with error code: 0. The daemon process output:
+    1. Kotlin compile daemon is ready
+
 > Task :app:compileDebugJavaWithJavac NO-SOURCE
 > Task :app:dexBuilderDebug
 > Task :app:mergeDebugGlobalSynthetics
@@ -373,9 +377,9 @@ Daemon will be stopped at the end of the build
 > Task :app:createDebugApkListingFileRedirect
 > Task :app:assembleDebug
 
-BUILD SUCCESSFUL in 1m 4s
+BUILD SUCCESSFUL in 1m 12s
 34 actionable tasks: 34 executed
--rw-r--r-- 1 runner runner 2.9M Dec 27 05:41 /home/runner/work/MyGaMe-Studio_1/MyGaMe-Studio_1/src/yunvalley_monsoon_farm/build/yunvalley_stage1.apk
-8b7235427a7003a824fea823451b816edc502820b53269f52a336864529108a6  /home/runner/work/MyGaMe-Studio_1/MyGaMe-Studio_1/src/yunvalley_monsoon_farm/build/yunvalley_stage1.apk
+-rw-r--r-- 1 runner runner 2.9M Dec 27 05:55 /home/runner/work/MyGaMe-Studio_1/MyGaMe-Studio_1/src/yunvalley_monsoon_farm/build/yunvalley_stage1.apk
+e3986a1e361c9985aaac58b91b1e004ae7b11d621452b5c72f292faaa705446f  /home/runner/work/MyGaMe-Studio_1/MyGaMe-Studio_1/src/yunvalley_monsoon_farm/build/yunvalley_stage1.apk
 ::endgroup::
 ===== PinyinIME APK 就绪 =====
