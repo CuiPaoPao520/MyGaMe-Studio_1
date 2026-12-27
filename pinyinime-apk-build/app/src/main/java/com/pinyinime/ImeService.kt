@@ -16,6 +16,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Toast
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * ImeService.kt — 路线 A：InputMethodService 子类，系统级真 IME。
@@ -159,9 +160,14 @@ class ImeService : InputMethodService() {
     }
     /** 阶段二十四：按键触发的分片加载通道扩为 2 线程，连续切换冷门首字母
      *  （如 q→x→r）并行解析，不再排队等前一个分片；snapshot 替换有 buildLock 保护。 */
-    private val priorityShardExecutor = Executors.newFixedThreadPool(2) { r ->
+    private val priorityShardExecutor = Executors.newFixedThreadPool(4) { r ->
         Thread(r, "pinyinime-shard-priority").apply { isDaemon = true }
     }
+    /**
+     * 阶段二十五：输入序号。高频连打时分片回调可能滞后于当前输入；
+     * 回调携带就绪瞬间的序号，刷新时已变号则走去抖合并，不为过期 buffer 全量重算。
+     */
+    private val typingGen = AtomicLong(0L)
     /** 阶段二十：分片就绪后去抖刷新候选，避免连续加载触发多次全量重算。 */
     private val shardRefresh = Runnable {
         if (lexiconLoaded) {
@@ -481,9 +487,18 @@ class ImeService : InputMethodService() {
             if (lex != null) {
                 lex.attachLoader(
                     executor = { name -> shardExecutor.execute { lex.loadShardSync(name) } },
-                    onLoaded = { mainHandler.post { onShardLoadedRefresh() } },
+                    onLoaded = {
+                        val gen = typingGen.get()
+                        mainHandler.post { onShardLoadedRefresh(gen) }
+                    },
                     prefetch = PREFETCH_LETTERS,
-                    priority = { name -> priorityShardExecutor.execute { lex.loadShardSync(name) } }
+                    priority = { name -> priorityShardExecutor.execute {
+                        try {
+                            lex.loadShardSync(name)
+                        } finally {
+                            lex.releaseShardRequest()   // 异常也不漏归还原子配额
+                        }
+                    } }
                 )
             }
             mainHandler.post {
@@ -719,8 +734,14 @@ class ImeService : InputMethodService() {
      * 这是「减少候选词等待时长」的最后一环：用户按键 → 高优通道解析 →
      * 该片就绪 → 同一次回调里候选即上屏。
      */
-    private fun onShardLoadedRefresh() {
+    private fun onShardLoadedRefresh(gen: Long) {
         if (!lexiconLoaded) return
+        // 阶段二十五：回调滞后于当前输入（用户又打了字母）→ 交给去抖合并，
+        // 不为过期 buffer 做立即全量重算；高并发连打时省下多次重复查表。
+        if (gen != typingGen.get()) {
+            scheduleShardRefresh()
+            return
+        }
         val buf = session.state().buffer
         val lex = loadedLexicon
         if (buf.isNotEmpty() && lex != null && lex.isShardReady(buf)) {
@@ -894,6 +915,7 @@ class ImeService : InputMethodService() {
 
     /** 约束 4：同步查表的明确选择，扩展词库时的异步化要求见类注释。 */
     private fun handleKey(key: String) {
+        typingGen.incrementAndGet()      // 阶段二十五：标记一次新输入，抑制过期分片回调
         if (key == ImeSession.KEY_ENTER) {
             onEnter()
             return
