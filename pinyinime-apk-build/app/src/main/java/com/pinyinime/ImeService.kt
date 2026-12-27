@@ -761,14 +761,13 @@ class ImeService : InputMethodService() {
      * 这是「减少候选词等待时长」的最后一环：用户按键 → 高优通道解析 →
      * 该片就绪 → 同一次回调里候选即上屏。
      */
+    @Suppress("UNUSED_PARAMETER")   // gen 保留用于诊断回调滞后，不再参与放行判定
     private fun onShardLoadedRefresh(gen: Long) {
         if (!lexiconLoaded) return
-        // 阶段二十五：回调滞后于当前输入（用户又打了字母）→ 交给去抖合并，
-        // 不为过期 buffer 做立即全量重算；高并发连打时省下多次重复查表。
-        if (gen != typingGen.get()) {
-            scheduleShardRefresh()
-            return
-        }
+        // 阶段二十八：gen 过期只说明「回调期间用户又打了字母」，但 session.refresh()
+        // 用的是**当前** buffer（永远最新，不存在过期重算），所以只要当前 buffer 的
+        // 分片已就绪就立即刷新，让候选在回调当帧出现；其余情况才走去抖合并。
+        // 旧版无条件 return scheduleShardRefresh 会把就绪闭环推后一层，候选出得更慢。
         val buf = session.state().buffer
         val lex = loadedLexicon
         if (buf.isNotEmpty() && lex != null && lex.isShardReady(buf)) {
@@ -776,6 +775,7 @@ class ImeService : InputMethodService() {
             session.invalidateCandidateCache()
             applyComposingAndRender(session.refresh())
         } else {
+            // 回调滞后或分片仍未就绪：16ms 去抖合并，避免连续回调反复全量重算
             scheduleShardRefresh()
         }
     }
@@ -983,6 +983,8 @@ class ImeService : InputMethodService() {
         val sig = renderSignature(state)
         if (sig == lastRenderSignature) return
         lastRenderSignature = sig
+        // 阶段二十八：同步「当前正在输入的分片首字母」，Lexicon 的 CAS 淘汰会跳过它
+        loadedLexicon?.activeLetter = state.buffer.firstOrNull()?.lowercaseChar()
         // 同 buffer 的补刷新不重复 setComposingText，输入框 composing 区域也不抖。
         if (chineseMode && lastComposingBuffer != state.buffer) {
             currentInputConnection?.setComposingText(state.buffer, 1)
