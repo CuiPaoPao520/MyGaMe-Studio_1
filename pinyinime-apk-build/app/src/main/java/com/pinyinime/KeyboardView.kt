@@ -559,7 +559,7 @@ class MinimalKeyboardView @JvmOverloads constructor(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT))
         if (labels.isEmpty()) {
             val empty = TextView(context).apply {
-                text = "$title暂无内容"
+                text = "${title}暂无内容"
                 textSize = 13f
                 setTextColor(Color.parseColor(COLOR_HINT))
                 setPadding(dp(10), 0, dp(10), 0)
@@ -576,7 +576,7 @@ class MinimalKeyboardView @JvmOverloads constructor(
                 setPadding(dp(7), 0, dp(3), 0)
                 background = keyDrawable(Face.LETTER)
                 isClickable = true
-                contentDescription = "$title第 ${i + 1} 条：$label"
+                contentDescription = "${title}第 ${i + 1} 条：$label"
                 setOnClickListener { onPick(i) }
             }
             val num = TextView(context).apply {
@@ -602,7 +602,7 @@ class MinimalKeyboardView @JvmOverloads constructor(
                 setTextColor(Color.parseColor(COLOR_HINT))
                 setPadding(dp(6), 0, dp(2), 0)
                 isClickable = true
-                contentDescription = "删除$title第 ${i + 1} 条：$label"
+                contentDescription = "删除${title}第 ${i + 1} 条：$label"
                 setOnClickListener { onDelete(i) }
             }
             card.addView(del, LinearLayout.LayoutParams(
