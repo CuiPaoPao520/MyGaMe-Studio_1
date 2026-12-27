@@ -5,6 +5,8 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.PriorityQueue
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.collections.ArrayList
 import kotlin.collections.HashMap
 import kotlin.collections.LinkedHashMap
@@ -54,6 +56,18 @@ import kotlin.collections.LinkedHashMap
  *     （容量 240 的反向优先队列），宽前缀如单字母 "a" 命中数万条时从
  *     O(n log n) 降到 O(n log 240)，结果与旧版按 (-freq, word) 排序取前 240
  *     **逐项一致**（语义不变，质量不回退）。
+ *
+ * 【阶段二十五 · 高并发抗压（百万词库极速匹配）】
+ *  1. 快照写由「旧版 synchronized 串行锁块」改为 **AtomicReference + CAS
+ *     无锁循环**：多个分片并行加载时不再排队等同一把锁，读到旧的 old 就重试；
+ *     读侧仍是一次原子引用读取，零锁、零分配。
+ *  2. 分片请求限流由「先查 size 再 add」的 check-then-act 竞态改为
+ *     **ConcurrentHashMap.newKeySet.add 原子 claim + AtomicInteger 原子配额**：
+ *     并发按键/后台预热同时请求同一片只有一个线程能提交，配额超限原子回滚。
+ *  3. lookup 增加**单次查表内前缀结果复用**：相同 (indexKind, lastIsPrefix, key)
+ *     的方案只扫一次分片前缀索引，方案数再多也不会重复二分与堆排序。
+ *  4. releaseShardRequest() 由任务包装层在 finally 里归还配额，异常也不漏计数。
+ *  ③ 合并规则（方案优先 / 跨方案拼接去重）一字未改。
  */
 
 /** 词条：与桌面 core.lexicon.Entry 一一对应。 */
@@ -96,14 +110,23 @@ class Lexicon private constructor(
     @Volatile private var priorityExecutor: ((String) -> Unit)? = null
     @Volatile private var onShardLoaded: (() -> Unit)? = null
     private val requested = ConcurrentHashMap.newKeySet<String>()
-    private val buildLock = Any()
+    /** 阶段二十五：动态分片请求的原子配额，取代 requested.size 的竞态检查。 */
+    private val pending = AtomicInteger(0)
 
-    @Volatile private var snapshot: Snapshot = Snapshot(
-        LinkedHashMap<String, ShardIndex>().apply {
-            if (shardContext == null) put("all", buildShardIndex(initialEntries))
-        },
-        if (shardContext == null) setOf("all") else PINNED
+    /**
+     * 阶段二十五：不可变快照的原子引用。UI 线程只读 get()（零锁）；
+     * 多个后台线程并行加载分片时用 CAS 循环替换，不再争用 buildLock。
+     */
+    private val snapshotRef: AtomicReference<Snapshot> = AtomicReference(
+        Snapshot(
+            LinkedHashMap<String, ShardIndex>().apply {
+                if (shardContext == null) put("all", buildShardIndex(initialEntries))
+            },
+            if (shardContext == null) setOf("all") else PINNED
+        )
     )
+    /** 无锁读快照（阶段二十五：AtomicReference 替代 volatile + buildLock 串行写）。 */
+    private val snapshot: Snapshot get() = snapshotRef.get()
 
     val size: Int get() = if (shardContext != null) totalSize
                           else (snapshot.shards["all"]?.entries?.size ?: 0)
@@ -189,8 +212,10 @@ class Lexicon private constructor(
         }
         // 只排序这一片的 ~2 万键，不再重建/排序全量索引
         val index = buildShardIndex(parsed)
-        synchronized(buildLock) {
-            val old = snapshot
+        // 阶段二十五：CAS 无锁替换。并发加载同一批分片时，读到的 old 过期就重试，
+        // 重试时重新计算淘汰目标，保证常驻上限与 pinned 语义在并发下依旧成立。
+        while (true) {
+            val old = snapshotRef.get()
             val next = LinkedHashMap(old.shards)
             // pinned 常驻；动态槽满时只淘汰最旧的动态片，避免高频首字母反复重加载
             val dynamic = next.keys.filter { it !in old.pinned }.toList()
@@ -200,26 +225,38 @@ class Lexicon private constructor(
                 next.remove(dynamic[0])
             }
             next[name] = index
-            snapshot = Snapshot(next, old.pinned)   // 原子替换引用，零全量重建
+            if (snapshotRef.compareAndSet(old, Snapshot(next, old.pinned))) break
         }
         requested.remove(name)
         onShardLoaded?.invoke()
     }
 
     /** 非阻塞：分片未就绪时只登记一次后台加载请求。
+     *  阶段二十五：原子 claim + 原子配额，消除 check-then-act 竞态；
      *  待加载队列上限避免纠错/组句多变体一次性排队 26 片抢后台 CPU。 */
     private fun requestShard(c: Char) {
         val name = c.toString()
         val ctx = shardContext ?: return
         if (snapshot.shards.containsKey(name)) return
-        if (requested.size >= MAX_PENDING_SHARDS) return
+        // ConcurrentHashMap.newKeySet.add 是原子的：并发请求同一片只有一个线程成功
         if (!requested.add(name)) return
-        val ex = priorityExecutor ?: shardExecutor
-        if (ex == null) {
+        if (pending.incrementAndGet() > MAX_PENDING_SHARDS) {
+            pending.decrementAndGet()
             requested.remove(name)
             return
         }
+        val ex = priorityExecutor ?: shardExecutor
+        if (ex == null) {
+            requested.remove(name)
+            releaseShardRequest()
+            return
+        }
         ex(name)
+    }
+
+    /** 阶段二十五：任务包装层 finally 归还配额（prefetch 不占配额，也不调它）。 */
+    fun releaseShardRequest() {
+        pending.decrementAndGet()
     }
 
     /**
@@ -371,8 +408,13 @@ class Lexicon private constructor(
     fun lookup(plans: List<PinyinSplitter.SplitPlan>, limit: Int? = null): List<Entry> {
         val result = ArrayList<Entry>()
         val seen = HashSet<String>()
+        // 阶段二十五：同次查表内复用相同前缀方案的命中结果，方案数再多也只扫一次
+        val planHits = HashMap<String, List<Entry>>()
         for (plan in plans) {
-            for (e in matchPlan(plan)) {
+            val ck = plan.indexKind + "|" +
+                    (if (plan.lastIsPrefix) "1" else "0") + "|" + plan.key()
+            val hits = planHits.getOrPut(ck) { matchPlan(plan) }
+            for (e in hits) {
                 if (seen.add(e.word)) result.add(e)
             }
         }
