@@ -44,6 +44,14 @@ import java.util.concurrent.atomic.AtomicReference
  * 阶段二十八补注：sticky 分支必须显式调 lex.requestShardFor(buffer) 触发加载，
  * 否则过渡态永远等不到就绪回调（冷启动 qiu 候选栏一直空的回归）。
  *
+ * 【阶段二十九 · 深度打磨：sticky 过渡态选词错配 + 加载失败闭环】
+ *  过渡期展示的是「上一帧有效候选」，但 buffer 已经是新串。用户在分片加载慢时
+ *  继续打了几个字母再点候选，旧版 select() 会 reset() 清掉整个新 buffer、并把
+ *  旧词用新拼音记进输入记忆（onWordLearned(chosen, buffer)），既吞掉刚打的字母
+ *  又污染学习数据。修复：引入 candidateBuffer 记录候选所对应的拼音串，
+ *  选词只消费它的前缀，剩余字母作为新 composing 保留并立即 refresh；
+ *  输入记忆一律用 candidateBuffer 而非当前 buffer。
+ *
  * 修复：**候选保持（sticky candidates）**——词库未发布 / 分片未就绪时不把已有
  * 候选清成空，保留上一帧有效候选，待分片就绪后一次性平滑替换；只有用户主动
  * reset/cancel/ESC/上屏清空 buffer 时才真正清空。视图层的渲染签名幂等与文本
@@ -90,6 +98,11 @@ class ImeSession(
     private var lastCandidateBuffer = ""
     /** 阶段二十七：当前 buffer 的候选是否为「分片待补齐」的过渡态（调试/自检用）。 */
     private var pendingShardRefresh = false
+    /**
+     * 阶段二十九：当前 cands 所对应的拼音串。sticky 过渡态保持不变，
+     * 用于选词时只消费对应前缀、以及输入记忆按正确拼音记词。
+     */
+    private var candidateBuffer = ""
 
     var pageSize: Int = 5
         set(value) {
@@ -99,6 +112,7 @@ class ImeSession(
             // 配置变更显式视为一次「变化」，回到第一页且下次 refresh 不误判为补刷新
             lastCandidateBuffer = ""
             pendingShardRefresh = false
+            candidateBuffer = ""
             page = 0
             highlight = 0
             refreshCandidates()
@@ -261,6 +275,7 @@ class ImeSession(
         if (pendingShardRefresh) lex?.requestShardFor(buffer)
         if (cached != null) {
             cands = cached
+            candidateBuffer = buffer      // 阶段二十九：缓存按 buffer 索引，命中即对齐
         } else if (pendingShardRefresh) {
             // 候选保持：不赋值 cands，沿用上一帧有效候选；拼音串 displayPinyin
             // 已在上方按新 buffer 更新，视图层只重绘拼音 label，候选文字纹丝不动。
@@ -268,11 +283,13 @@ class ImeSession(
             // session.refresh() → 下面 else 分支一次性平滑替换，闭环不再断。
             if (buffer.isEmpty()) {
                 cands = emptyList()
+                candidateBuffer = ""
                 pendingShardRefresh = false
             }
         } else if (lex == null) {
             // 词库尚未发布且 buffer 为空：正常清空
             cands = emptyList()
+            candidateBuffer = ""
         } else {
             val merged = ArrayList<Entry>()
             val seen = HashSet<String>()
@@ -299,6 +316,7 @@ class ImeSession(
             val boosted = boostByUserFreq(merged, userFreqProvider())
             val memory = memoryProvider?.invoke()
             cands = if (memory == null) boosted else memory.adapt(buffer, boosted)
+            candidateBuffer = buffer      // 阶段二十九：完整链路结果对齐当前 buffer
             // 绝不缓存降级空结果：分片未就绪时补齐后还要重新走完整链路
             if (shardReady) cacheCandidates(buffer, cands)
         }
@@ -370,31 +388,41 @@ class ImeSession(
     fun select(index: Int): SessionState {
         if (index in 0 until pageSize) {
             val pos = page * pageSize + index
-            if (pos < cands.size) {
-                val chosen = cands[pos].word
-                onCommit(chosen)
-                onWordSelected(chosen)      // 阶段八：累加用户词频，下次同拼音提前
-                onWordLearned(chosen, buffer) // 阶段二十三：输入记忆（reset 前取拼音）
-                reset()
-            }
+            if (pos < cands.size) finishSelection(cands[pos].word)
         }
+        return state()
+    }
+    fun selectGlobal(pos: Int): SessionState {
+        if (pos in cands.indices) finishSelection(cands[pos].word)
         return state()
     }
 
     /**
-     * 阶段九：∨ 展开态按全量列表下标选词（不受分页限制）。
-     * 与 select 共用 onCommit / onWordSelected / reset 路径，越用越准照常生效。
+     * 阶段二十九：统一选词收尾。
+     *  1. 输入记忆用 candidateBuffer（候选真正对应的拼音），不再污染学习数据；
+     *  2. 若当前 buffer 比 candidateBuffer 长（sticky 过渡期用户又打了字母），
+     *     只消费前缀，剩余字母保留为新的 composing 并立即重算候选 —— 不吞刚打的字。
+     *  3. 其余情况与旧版一致：reset() 清干净。
      */
-    fun selectGlobal(pos: Int): SessionState {
-        if (pos in 0 until cands.size) {
-            val chosen = cands[pos].word
-            onCommit(chosen)
-            onWordSelected(chosen)
-            onWordLearned(chosen, buffer)  // 阶段二十三：展开态选词同样进入输入记忆
+    private fun finishSelection(chosen: String) {
+        onCommit(chosen)                       // commitText(word,1) 替换 composing 区域
+        onWordSelected(chosen)                // 阶段八：累加用户词频
+        onWordLearned(chosen, candidateBuffer) // 阶段二十九：按候选对应拼音记词
+        val tail = if (candidateBuffer.isNotEmpty() &&
+            buffer.length > candidateBuffer.length &&
+            buffer.startsWith(candidateBuffer)
+        ) buffer.substring(candidateBuffer.length) else ""
+        if (tail.isNotEmpty()) {
+            buffer = tail
+            composing = true
+            refreshCandidates()
+        } else {
             reset()
         }
-        return state()
     }
+
+    /** 阶段二十九：当前候选对应的拼音串（供自检与诊断）。 */
+    fun candidateBuffer(): String = candidateBuffer
 
     /** ESC：清缓存、退出编辑态，不上屏。 */
     fun cancel(): SessionState {
@@ -417,6 +445,7 @@ class ImeSession(
         buffer = ""
         displayPinyin = ""
         pendingShardRefresh = false
+        candidateBuffer = ""
         cands = emptyList()
         page = 0
         highlight = 0
