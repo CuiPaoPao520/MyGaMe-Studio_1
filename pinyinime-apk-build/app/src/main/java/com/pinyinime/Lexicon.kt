@@ -66,7 +66,8 @@ import kotlin.collections.LinkedHashMap
  *     并发按键/后台预热同时请求同一片只有一个线程能提交，配额超限原子回滚。
  *  3. lookup 增加**单次查表内前缀结果复用**：相同 (indexKind, lastIsPrefix, key)
  *     的方案只扫一次分片前缀索引，方案数再多也不会重复二分与堆排序。
- *  4. releaseShardRequest() 由任务包装层在 finally 里归还配额，异常也不漏计数。
+ *  4. 阶段二十九：releaseShardRequest() 由 loadShardSync 的 finally 统一归还
+ *     （quotaHeld 区分动态请求与 prefetch），异常也不漏计数、任何执行器都安全。
  *  ③ 合并规则（方案优先 / 跨方案拼接去重）一字未改。
  *
  * 【阶段二十八 · 修复 sticky 过渡态把分片加载请求一起砍掉的回归】
@@ -77,6 +78,17 @@ import kotlin.collections.LinkedHashMap
  *  就是这个回归。修复：暴露 requestShardFor(prefix) 供会话层在过渡态显式触发；
  *  再加 @Volatile activeLetter 保护「当前正在输入的分片」不被 LRU 动态槽淘汰，
  *  避免连续切首字母时刚加载的分片被挤掉、造成二次空窗。
+ *
+ * 【阶段二十九 · 深度打磨：分片加载失败闭环 + 原子配额统一归还】
+ *  1. loadShardSync 旧版解析异常时 requested.remove + return，既不装分片也不触发
+ *     onShardLoaded → 会话层 sticky 过渡态永远等不到回调，且每次 refresh 都重复
+ *     提交同一个失败分片，形成后台重试风暴。现在装入**空 ShardIndex** 作为降级：
+ *     isShardReady 变 true，候选链路正常走完（结果为空），sticky 自然结束并触发
+ *     一次就绪回调；失败字母记入 failed 集合供 UI 提示一次，不再无限重试。
+ *  2. 原子配额 pending 旧版只在 priority 执行器包装的 finally 里归还，若回退到
+ *     shardExecutor 通道就会泄漏 3 次配额、此后所有动态分片请求被永久拒绝。
+ *     改为 quotaHeld 标记 + loadShardSync 的 finally 统一归还；归还发生在
+ *     **后台解析真正结束时**，限流统计的仍是「正在解析的分片数」而非提交数。
  */
 
 /** 词条：与桌面 core.lexicon.Entry 一一对应。 */
@@ -126,6 +138,17 @@ class Lexicon private constructor(
      * 保证「正在打 qiu」时 q 分片不会被别的首字母分片挤出常驻集合。
      */
     @Volatile var activeLetter: Char? = null
+    /** 阶段二十九：加载失败已降级为空分片的首字母，避免无限重试风暴。 */
+    private val failed = ConcurrentHashMap.newKeySet<String>()
+    /**
+     * 阶段二十九：确实占用了原子配额的动态请求。loadShardSync 结束时据此归还，
+     * 保证限流统计的是「正在后台解析的分片数」而不是「提交中的任务数」；
+     * prefetch 不入集合，因此不会被误减。
+     */
+    private val quotaHeld = ConcurrentHashMap.newKeySet<String>()
+
+    /** 阶段二十九：已降级为空分片的字母集合（供 UI 提示一次，只读）。 */
+    fun failedLetters(): Set<String> = failed.toSet()
 
     /**
      * 阶段二十五：不可变快照的原子引用。UI 线程只读 get()（零锁）；
@@ -190,6 +213,17 @@ class Lexicon private constructor(
 
     /** 后台执行的分片解析（同步语义，但绝不在 UI 线程 / 发布线程调用）。 */
     fun loadShardSync(name: String) {
+        // 阶段二十九：无论成功/失败/异常，都释放原子配额并清除 requested 标记，
+        // 任何执行器通道都不会泄漏配额，也不会把失败分片永久卡在 requested 里。
+        try {
+            runLoadShardSync(name)
+        } finally {
+            requested.remove(name)
+            if (quotaHeld.remove(name)) releaseShardRequest()
+        }
+    }
+
+    private fun runLoadShardSync(name: String) {
         val ctx = shardContext ?: return
         if (name.length != 1 || name[0] !in 'a'..'z') return
         val parsed = ArrayList<Entry>()
@@ -220,11 +254,13 @@ class Lexicon private constructor(
                 }
             }
         } catch (e: Exception) {
-            // 单片损坏只影响该字母的候选，其余分片照常可用
-            requested.remove(name)
-            return
+            // 阶段二十九：单片损坏只影响该字母的候选，其余分片照常可用。
+            // 装入空分片作为降级（不再 return），让 sticky 过渡态有确定的终态、
+            // 就绪回调照常触发；failed 集合阻止后续无限重试风暴。
+            failed.add(name)
         }
         // 只排序这一片的 ~2 万键，不再重建/排序全量索引
+        // 失败时 parsed 为空 → 空索引，其余链路完全不变
         val index = buildShardIndex(parsed)
         // 阶段二十五：CAS 无锁替换。并发加载同一批分片时，读到的 old 过期就重试，
         // 重试时重新计算淘汰目标，保证常驻上限与 pinned 语义在并发下依旧成立。
@@ -243,7 +279,6 @@ class Lexicon private constructor(
             next[name] = index
             if (snapshotRef.compareAndSet(old, Snapshot(next, old.pinned))) break
         }
-        requested.remove(name)
         onShardLoaded?.invoke()
     }
 
@@ -267,7 +302,14 @@ class Lexicon private constructor(
             releaseShardRequest()
             return
         }
-        ex(name)
+        quotaHeld.add(name)
+        try {
+            ex(name)
+        } catch (e: Exception) {
+            // 执行器提交失败也要归还，否则配额永久泄漏
+            requested.remove(name)
+            if (quotaHeld.remove(name)) releaseShardRequest()
+        }
     }
 
     /** 阶段二十五：任务包装层 finally 归还配额（prefetch 不占配额，也不调它）。 */
@@ -286,6 +328,8 @@ class Lexicon private constructor(
         val c = prefix.firstOrNull()?.lowercaseChar() ?: return false
         if (c !in 'a'..'z') return false
         if (snapshot.shards.containsKey(c.toString())) return true
+        // 已降级为空分片：不再重复提交后台加载（等下次冷启动/显式重试）
+        if (failed.contains(c.toString())) return true
         requestShard(c)
         return false
     }
