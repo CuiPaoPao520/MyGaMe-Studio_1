@@ -61,6 +61,22 @@ import java.util.concurrent.atomic.AtomicReference
  * 选词上屏前把 (词, 当前拼音) 交给 InputMemory 学习；查表末尾由
  * InputMemory.adapt 做「自造词追加 + 拼音习惯/上下文接龙稳定提权」。
  * 都在会话层、③ 合并规则之后；注入为空时与阶段二十二逐字节同行为。
+ *
+ * 【阶段三十 · 多拼音无整词 → 逐音节选字 + 整词记忆】
+ *  打多个拼音（如 nihaoyama）匹配不到词组时，不再只剩组句/空栏：
+ *  1. 完整链路（③ 合并 + 纠错 + 组句 + 输入记忆）后 cands 仍为空 → 自动进入
+ *     stepwise 态，按 PinyinSplitter 首选方案的音节序列，取**第一个音节**的
+ *     exactMatches 候选，单字优先、词频降序、用户词频提权；
+ *  2. 点候选（或空格选高亮）只消费该音节：已选字累积在 built，剩余音节继续
+ *     出下一批候选，composing 显示「已选字 + 剩余拼音串」，不逐字 commitText；
+ *  3. 音节耗尽 → 一次性 commitText(built, 1) 替换 composing 区域，
+ *     并 onWordSelected(built) + onWordLearned(built, stepFullPinyin)：
+ *     整词按**整串拼音**记入 InputMemory / 用户词频，下次打同样拼音时
+ *     InputMemory.adapt 直接把它追加为候选并稳定提权，越用越快；
+ *  4. 退格在逐字态撤销上一个已选字（音节放回队首），ESC/切框/上屏清干净；
+ *     逐字态继续打字母则退出逐字、整串重新查表。
+ *  全程不改既有方法签名、不改 ③ 合并规则、不动 Lexicon.lookup，
+ *  候选栏仍只 render(SessionState) 薄壳。
  */
 
 /** 只读快照：候选栏唯一渲染依据（候选列表, 当前页, 高亮索引）。 */
@@ -72,7 +88,9 @@ data class SessionState(
     val pageCount: Int,             // 总页数，无候选为 0
     val highlight: Int,             // 页内 0-based
     val displayPinyin: String = "", // 阶段七：分音节显示串（ni'hao'ya），候选栏易读性
-    val allCandidates: List<String> = emptyList()  // 阶段九：∨ 展开态的全量候选
+    val allCandidates: List<String> = emptyList(),  // 阶段九：∨ 展开态的全量候选
+    val stepwise: Boolean = false,  // 阶段三十：是否处于「逐音节选字」态
+    val built: String = ""          // 阶段三十：逐字态已选字串（composing 前半段）
 )
 
 data class FeedResult(val state: SessionState, val consumed: Boolean)
@@ -103,6 +121,16 @@ class ImeSession(
      * 用于选词时只消费对应前缀、以及输入记忆按正确拼音记词。
      */
     private var candidateBuffer = ""
+    /** 阶段三十：逐音节选字态；为 true 时 refreshCandidates 只走 refreshStepCandidates。 */
+    private var stepwise = false
+    /** 阶段三十：已点选累积的字串，composing 显示在拼音串之前。 */
+    private var built = ""
+    /** 阶段三十：剩余音节序列（首个即当前候选对应的音节）。 */
+    private var stepSyllables = ArrayList<String>()
+    /** 阶段三十：已消费音节序列，供退格撤销。 */
+    private var stepDone = ArrayList<String>()
+    /** 阶段三十：进入逐字态时的完整字母串，供整词按整串拼音记入输入记忆。 */
+    private var stepFullPinyin = ""
 
     var pageSize: Int = 5
         set(value) {
@@ -113,6 +141,7 @@ class ImeSession(
             lastCandidateBuffer = ""
             pendingShardRefresh = false
             candidateBuffer = ""
+            clearStep()
             page = 0
             highlight = 0
             refreshCandidates()
@@ -217,6 +246,8 @@ class ImeSession(
             return FeedResult(state(), true)
         }
         if (k.length == 1 && k[0] in 'a'..'z') {
+            // 阶段三十：逐字态下继续打字母 = 放弃本次逐字、整串重新查表
+            if (stepwise) clearStep()
             buffer += k
             refreshCandidates()
             return FeedResult(state(), true)
@@ -239,7 +270,7 @@ class ImeSession(
             cands.subList(start, minOf(start + pageSize, cands.size)).map { it.word }
         else emptyList()
         return SessionState(buffer, composing, words, page, count, highlight,
-            displayPinyin, allWords)
+            displayPinyin, allWords, stepwise, built)
     }
 
     val pageCount: Int
@@ -257,6 +288,15 @@ class ImeSession(
      * 原有候选顺序完全不变，词库没有整词条的长拼音串不再候选空白。
      */
     fun refreshCandidates() {
+        // 阶段三十：逐字态不受后台补刷新/去抖影响，只重算当前音节的候选；
+        // 保留 built 与剩余音节，绝不把正在组的词打回第一步。
+        if (stepwise) {
+            refreshStepCandidates()
+            val count = pageCount
+            if (count <= 0) page = 0 else if (page >= count) page = count - 1
+            if (highlight >= pageSize) highlight = pageSize - 1
+            return
+        }
         // 阶段二十六：buffer 未变 = 后台补刷新，绝不能把翻页/高亮打回第一页。
         val bufferChanged = buffer != lastCandidateBuffer
         lastCandidateBuffer = buffer
@@ -319,6 +359,16 @@ class ImeSession(
             candidateBuffer = buffer      // 阶段二十九：完整链路结果对齐当前 buffer
             // 绝不缓存降级空结果：分片未就绪时补齐后还要重新走完整链路
             if (shardReady) cacheCandidates(buffer, cands)
+        }
+        // 阶段三十：完整链路仍无候选（多拼音匹配不到词组）→ 逐音节选字降级。
+        // 只在词库已发布、分片已就绪、切分有方案时进入；过渡态/失败分片沿用
+        // 既有 sticky/降级语义，不误触发。候选缓存里刚写入的空结果需失效，
+        // 否则下次 refresh 命中空缓存会丢掉逐字候选。
+        if (cands.isEmpty() && buffer.isNotEmpty() && lex != null &&
+            lex.isShardReady(buffer) && splitter.split(buffer).isNotEmpty()
+        ) {
+            invalidateCandidateCache()
+            enterStepwise()
         }
         // 阶段二十六：只在输入真变化时重置；补刷新保留 page/highlight 并做边界钳制。
         if (bufferChanged) {
@@ -388,12 +438,18 @@ class ImeSession(
     fun select(index: Int): SessionState {
         if (index in 0 until pageSize) {
             val pos = page * pageSize + index
-            if (pos < cands.size) finishSelection(cands[pos].word)
+            if (pos < cands.size) {
+                if (stepwise) return consumeStep(cands[pos].word)
+                finishSelection(cands[pos].word)
+            }
         }
         return state()
     }
     fun selectGlobal(pos: Int): SessionState {
-        if (pos in cands.indices) finishSelection(cands[pos].word)
+        if (pos in cands.indices) {
+            if (stepwise) return consumeStep(cands[pos].word)
+            finishSelection(cands[pos].word)
+        }
         return state()
     }
 
@@ -424,6 +480,105 @@ class ImeSession(
     /** 阶段二十九：当前候选对应的拼音串（供自检与诊断）。 */
     fun candidateBuffer(): String = candidateBuffer
 
+    /** 阶段三十：清空逐字态全部状态（reset / cancel / 配置变更 / 切输入框共用）。 */
+    private fun clearStep() {
+        stepwise = false
+        built = ""
+        stepSyllables = ArrayList()
+        stepDone = ArrayList()
+        stepFullPinyin = ""
+    }
+
+    /** 阶段三十：进入逐音节选字态，音节取 PinyinSplitter 首选方案。 */
+    private fun enterStepwise() {
+        val plans = splitter.split(buffer)
+        val syllables = plans.firstOrNull()?.syllables
+            ?: buffer.map { it.toString() }
+        if (syllables.isEmpty()) return
+        clearStep()
+        stepwise = true
+        stepFullPinyin = buffer
+        stepSyllables = ArrayList(syllables)
+        refreshStepCandidates()
+    }
+
+    /** 阶段三十：是否处于逐音节选字态（ImeService 回车分支与自检用）。 */
+    fun isStepwise(): Boolean = stepwise
+
+    /** 阶段三十：当前逐字态已选字串（供自检与诊断）。 */
+    fun builtText(): String = built
+
+    /**
+     * 阶段三十：只重算「剩余音节首段」的候选，不动 buffer / built / stepFullPinyin。
+     * 单字优先、词频降序、用户词频稳定提权、输入记忆按剩余串自适应；
+     * 分片未就绪时沿用上一帧候选并显式发加载请求（阶段二十八闭环）。
+     */
+    private fun refreshStepCandidates() {
+        val lex = lexiconProvider() ?: return      // 词库未发布：沿用上一帧
+        val first = stepSyllables.firstOrNull() ?: return
+        if (!lex.isShardReady(first)) {
+            lex.requestShardFor(first)
+            return
+        }
+        val hits = lex.exactMatches(first)         // key 完全相等、freq 降序
+        val merged = ArrayList<Entry>()
+        val seen = HashSet<String>()
+        for (e in hits) if (e.word.length == 1 && seen.add(e.word)) merged.add(e)
+        for (e in hits) if (seen.add(e.word)) merged.add(e)
+        val limited = if (merged.size > 200) merged.subList(0, 200) else merged
+        val remaining = stepSyllables.joinToString("")
+        val boosted = boostByUserFreq(limited, userFreqProvider())
+        val memory = memoryProvider?.invoke()
+        cands = if (memory == null) boosted else memory.adapt(remaining, boosted)
+        candidateBuffer = remaining
+        displayPinyin = stepSyllables.joinToString("'")
+        page = 0
+        highlight = 0
+    }
+
+    /**
+     * 阶段三十：点候选/空格选高亮 → 消费一个音节。
+     * 还有音节：built 累积、候选切到下一音节、composing 显示「已选字 + 剩余拼音」；
+     * 音节耗尽：整词一次性上屏，并按**整串拼音**记入用户词频与输入记忆，
+     * 下次同样拼音直接由 InputMemory.adapt 追加为候选且稳定提权。
+     */
+    private fun consumeStep(chosen: String): SessionState {
+        built += chosen
+        stepDone.add(stepSyllables.removeAt(0))
+        if (stepSyllables.isNotEmpty()) {
+            refreshStepCandidates()
+            return state()
+        }
+        val word = built
+        val pinyin = stepFullPinyin
+        displayPinyin = ""
+        onCommit(word)                 // commitText(word,1) 替换 composing 区域
+        onWordSelected(word)          // 用户词频记整词
+        onWordLearned(word, pinyin)   // 输入记忆按整串拼音记整词（下次快速使用）
+        reset()
+        return state()
+    }
+
+    /**
+     * 阶段三十：回车/动作键在逐字态的收尾——已选字 + 剩余原样拼音上屏，
+     * 再执行 IME action；不丢已选字、不把中途单字误当整句发送。
+     */
+    fun finishStepwise(): SessionState {
+        if (!stepwise) return state()
+        val word = built + stepSyllables.joinToString("")
+        val learnedPinyin = stepDone.joinToString("")
+        if (word.isNotEmpty()) {
+            onCommit(word)
+            onWordSelected(word)
+            // 只把「已选字」按已消费音节串记入输入记忆，剩余原样拼音不污染词库
+            if (built.isNotEmpty() && learnedPinyin.isNotEmpty()) {
+                onWordLearned(built, learnedPinyin)
+            }
+        }
+        reset()
+        return state()
+    }
+
     /** ESC：清缓存、退出编辑态，不上屏。 */
     fun cancel(): SessionState {
         composing = false
@@ -433,6 +588,14 @@ class ImeSession(
 
     /** 删缓存末位并重算候选；空缓存时不变（仍保持编辑态）。 */
     fun backspace(): SessionState {
+        // 阶段三十：逐字态优先撤销上一个已选字（音节放回队首），不删拼音缓存
+        if (stepwise && stepDone.isNotEmpty()) {
+            built = built.dropLast(1)
+            stepSyllables.add(0, stepDone.removeAt(stepDone.size - 1))
+            refreshStepCandidates()
+            return state()
+        }
+        if (stepwise) clearStep()   // built 为空的逐字态 → 退回普通删拼音
         if (buffer.isNotEmpty()) {
             buffer = buffer.dropLast(1)
             refreshCandidates()
@@ -446,6 +609,7 @@ class ImeSession(
         displayPinyin = ""
         pendingShardRefresh = false
         candidateBuffer = ""
+        clearStep()
         cands = emptyList()
         page = 0
         highlight = 0
