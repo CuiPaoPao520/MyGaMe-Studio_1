@@ -150,6 +150,8 @@ class CandidateBar @JvmOverloads constructor(
         append(state.highlight).append('|')
         append(state.candidates.joinToString("\u0001")).append('|')
         append(state.allCandidates.joinToString("\u0001"))
+        // 阶段三十：逐字态 built 变化与模式位必须进签名，否则已选字不刷新
+        append('|').append(state.stepwise).append('|').append(state.built)
     }
 
     companion object {
@@ -478,6 +480,9 @@ class CandidateBar @JvmOverloads constructor(
         setVis(toolRow, !editing)
         val py = when {
             state.buffer.isEmpty() -> if (chineseMode) "拼音" else "英文"
+            // 阶段三十：逐字态上排显示「已选字·剩余拼音」，明确当前进度
+            state.stepwise && state.built.isNotEmpty() ->
+                state.built + "·" + state.displayPinyin
             state.displayPinyin.isNotEmpty() -> state.displayPinyin
             else -> state.buffer
         }
