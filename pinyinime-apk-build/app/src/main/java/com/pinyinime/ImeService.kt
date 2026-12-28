@@ -204,6 +204,8 @@ class ImeService : InputMethodService() {
         append(state.displayPinyin).append('|')
         append(state.candidates.joinToString("\u0001")).append('|')
         append(state.allCandidates.joinToString("\u0001")).append('|')
+        // 阶段三十：逐字态 built 变化必须触发 composing 刷新，否则已选字不显示
+        append(state.stepwise).append('|').append(state.built).append('|')
         append(candidateBar?.isExpanded() == true)
     }
 
@@ -654,6 +656,14 @@ class ImeService : InputMethodService() {
      */
     private fun onEnter() {
         val state = session.state()
+        // 阶段三十：逐字态回车先把「已选字 + 剩余原样拼音」收尾上屏，
+        // 再执行 IME action；不把中途单字误当整句发送。
+        if (state.stepwise) {
+            applyComposingAndRender(session.finishStepwise())
+            executeEditorAction()
+            if (chineseMode) applyComposingAndRender(session.activate())
+            return
+        }
         if (chineseMode && state.buffer.isNotEmpty()) {
             if (state.candidates.isNotEmpty()) {
                 applyComposingAndRender(session.select(state.highlight))
@@ -991,11 +1001,17 @@ class ImeService : InputMethodService() {
         if (sig == lastRenderSignature) return
         lastRenderSignature = sig
         // 阶段二十八：同步「当前正在输入的分片首字母」，Lexicon 的 CAS 淘汰会跳过它
+        // 阶段三十：逐字态仍以整串 buffer 首字母为活跃分片（与
+        // onShardLoadedRefresh 的 isShardReady(buf) 口径一致），不另起一套
         loadedLexicon?.activeLetter = state.buffer.firstOrNull()?.lowercaseChar()
         // 同 buffer 的补刷新不重复 setComposingText，输入框 composing 区域也不抖。
-        if (chineseMode && lastComposingBuffer != state.buffer) {
-            currentInputConnection?.setComposingText(state.buffer, 1)
-            lastComposingBuffer = state.buffer
+        // 阶段三十：逐字态 composing = 已选字 + 剩余拼音串（仍带下划线），
+        // 选完最后一个音节由 onCommit 的 commitText(word,1) 一次性替换。
+        val composingText = if (state.stepwise) state.built + state.displayPinyin
+                            else state.buffer
+        if (chineseMode && lastComposingBuffer != composingText) {
+            currentInputConnection?.setComposingText(composingText, 1)
+            lastComposingBuffer = composingText
         }
         candidateBar?.setChineseMode(chineseMode)
         candidateBar?.render(state)
