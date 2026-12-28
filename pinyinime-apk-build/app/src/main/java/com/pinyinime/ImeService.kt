@@ -168,6 +168,8 @@ class ImeService : InputMethodService() {
      * 回调携带就绪瞬间的序号，刷新时已变号则走去抖合并，不为过期 buffer 全量重算。
      */
     private val typingGen = AtomicLong(0L)
+    /** 阶段二十九：已提示过的失败分片，避免每次就绪回调重复弹 Toast。 */
+    private val shardFailureNotified = HashSet<String>()
     /** 阶段二十：分片就绪后去抖刷新候选，避免连续加载触发多次全量重算。 */
     private val shardRefresh = Runnable {
         if (lexiconLoaded) {
@@ -518,12 +520,10 @@ class ImeService : InputMethodService() {
                         mainHandler.post { onShardLoadedRefresh(gen) }
                     },
                     prefetch = PREFETCH_LETTERS,
+                    // 阶段二十九：原子配额由 Lexicon.requestShard 统一归还，
+                    // 执行器包装不再重复 decrement（避免双减）
                     priority = { name -> priorityShardExecutor.execute {
-                        try {
-                            lex.loadShardSync(name)
-                        } finally {
-                            lex.releaseShardRequest()   // 异常也不漏归还原子配额
-                        }
+                        lex.loadShardSync(name)
                     } }
                 )
             }
@@ -770,6 +770,13 @@ class ImeService : InputMethodService() {
         // 旧版无条件 return scheduleShardRefresh 会把就绪闭环推后一层，候选出得更慢。
         val buf = session.state().buffer
         val lex = loadedLexicon
+        // 阶段二十九：分片降级为空时明确提示一次（不重复弹、不无限重试）
+        val c = buf.firstOrNull()?.lowercaseChar()?.toString()
+        if (lex != null && c != null && lex.failedLetters().contains(c) &&
+            shardFailureNotified.add(c)
+        ) {
+            Toast.makeText(this, "词库分片 $c 读取失败，该字母暂无候选", Toast.LENGTH_SHORT).show()
+        }
         if (buf.isNotEmpty() && lex != null && lex.isShardReady(buf)) {
             mainHandler.removeCallbacks(shardRefresh)
             session.invalidateCandidateCache()
